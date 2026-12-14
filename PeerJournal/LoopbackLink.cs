@@ -10,12 +10,18 @@ using System.Text.Json;
 namespace Neos.PeerJournal;
 
 // Public fixture methods remain loopback-only; addressed sessions are internal to the enrolled runtime.
+public sealed class PeerSecurityUpdate(SignedPeerRole manifest,long epoch,bool conflict):IOException(
+    conflict?"Abweichende signierte Sicherheitsrichtlinien.": "Neuere signierte Sicherheitsrichtlinie; Neustart erforderlich.") {
+    public SignedPeerRole Manifest {get;}=manifest;
+    public long Epoch {get;}=epoch;
+    public bool Conflict {get;}=conflict;
+}
 public static class LoopbackLink {
     private const int PageSize = 4;
     private const int MaxFrame = 400 * 1024;
     public sealed record PullCursor(string SourceCertificate, long Sequence, string? Anchor = null,string? Prefix = null);
     private sealed record Query(int Version, Guid Network, long After, string? Anchor, string? Prefix,long? Horizon,string? SecurityTag=null);
-    private sealed record Reply(int Version, Guid Network, long Horizon, bool Restart, bool Complete, string? Prefix,JournalPageItem[] Items,string? SecurityTag=null);
+    private sealed record Reply(int Version, Guid Network, long Horizon, bool Restart, bool Complete, string? Prefix,JournalPageItem[] Items,string? SecurityTag=null,SignedPeerRole? PolicyNotice=null);
     public sealed record PullPage(PullCursor Cursor,long Horizon,bool Complete,bool Restarted);
 
     public static string Pin(X509Certificate certificate) => Convert.ToHexString(SHA256.HashData(certificate.GetRawCertData()));
@@ -54,9 +60,17 @@ public static class LoopbackLink {
         }, token);
         if (!IsAllowed(tls.RemoteCertificate, Match)) throw new AuthenticationException("Gegenzertifikat nicht registriert.");
         var request = await ReadAsync<Query>(tls, token);
-        if (request.Version != Protocol.Version || request.Network != local.Network || request.SecurityTag!=local.SecurityTag||request.After < 0 ||
+        if (request.Version != Protocol.Version || request.Network != local.Network || request.After < 0 ||
             request.Horizon < request.After || !ValidAnchor(request.After,request.Anchor,request.Prefix))
             throw new InvalidDataException("Unpassender Synchronisationsauftrag.");
+        if(request.SecurityTag!=local.SecurityTag){
+            if(!Protocol.IsHash(request.SecurityTag)||local.SecurityTag is not string tag)
+                throw new InvalidDataException("Sicherheitsdomänen sind nicht kompatibel.");
+            // Only provisioned mTLS devices reach this branch; never include fachliche data here.
+            var manifest=local.ExportPolicy();
+            await WriteAsync(tls,new Reply(Protocol.Version,local.Network,0,false,false,null,[],tag,manifest),token);
+            return;
+        }
         var window = local.Window(request.After,request.Anchor,request.Prefix,request.Horizon,PageSize);
         await WriteAsync(tls, new Reply(Protocol.Version,local.Network,window.Horizon,window.Restart,window.Complete,window.Prefix,window.Items,local.SecurityTag), token);
     }
@@ -98,7 +112,14 @@ public static class LoopbackLink {
         if (!IsAllowed(tls.RemoteCertificate, Match)) throw new AuthenticationException("Zielgerät nicht registriert.");
         await WriteAsync(tls, new Query(Protocol.Version, local.Network, cursor.Sequence, cursor.Anchor,cursor.Prefix,horizon,local.SecurityTag), token);
         var reply = await ReadAsync<Reply>(tls, token);
-        if (reply.Version != Protocol.Version || reply.Network != local.Network || reply.SecurityTag!=local.SecurityTag||reply.Horizon < 0 ||
+        if(reply.Version!=Protocol.Version||reply.Network!=local.Network)throw new InvalidDataException("Falsche Sicherheitsdomäne.");
+        if(reply.PolicyNotice is SignedPeerRole notice){
+            if(reply.Items is not {Length:0}||reply.Horizon!=0||reply.Restart||reply.Complete||reply.Prefix is not null||
+               !Protocol.IsHash(reply.SecurityTag)||reply.SecurityTag==local.SecurityTag)
+                throw new InvalidDataException("Richtlinienmeldung enthält unzulässige Felder.");
+            throw local.AcceptPolicyNotice(notice,reply.SecurityTag!);
+        }
+        if (reply.SecurityTag!=local.SecurityTag||reply.Horizon < 0 ||
             (!reply.Restart && (reply.Horizon < cursor.Sequence || horizon.HasValue && horizon != reply.Horizon)) ||
             reply.Items is null || reply.Items.Length > PageSize || !reply.Complete && reply.Items.Length != PageSize)
             throw new InvalidDataException("Ungültige Antwort vom Testgerät.");

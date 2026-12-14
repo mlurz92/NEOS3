@@ -261,7 +261,20 @@ static void VerifyPeerAuthority(ECDsa a,ECDsa b,Guid network,DeviceGrant[] grant
            "Widerruf konvergiert bei vorheriger Anwendung und bei verspätetem Empfang auf denselben Zustand");
         using(var stale=Open(pathAt("auth-stale.sqlite"),current)){
             foreach(var item in genesis)stale.Receive(item.Change);
-            ProbeSecurityLink(after,stale,false).GetAwaiter().GetResult();
+            var notice=ProbeSecurityLink(after,stale,false).GetAwaiter().GetResult()
+                ??throw new InvalidOperationException("Gültiger Nachfolger nicht erkannt.");
+            VerifyRuntimePolicyDelivery(after,stale,notice.Epoch).GetAwaiter().GetResult();
+            Check(PeerSecurityPolicy.SelectStartup(Sign(trust),notice.Manifest,ia,sa,network).Epoch==2,
+                "Neustart übernimmt die verifizierte, vom Peer angekündigte Richtlinie");
+            var earlier=Sign(trust);
+            Check(PeerSecurityPolicy.SelectStartup(notice.Manifest,earlier,ia,sa,network).Epoch==2,
+                "Eine alte zwischengespeicherte Richtlinie ersetzt keine neuere Bereitstellung");
+            var changed=notice.Manifest.Payload.ToArray();changed[^2]^=1;
+            Throws<UnauthorizedAccessException>(()=>PeerSecurityPolicy.SelectStartup(Sign(trust),
+                notice.Manifest with {Payload=changed},ia,sa,network),"Manipulierter Zwischenspeicher verhindert Start");
+            var fork=Sign(trust with {Epoch=2,Revocations=[]});
+            Throws<UnauthorizedAccessException>(()=>PeerSecurityPolicy.SelectStartup(fork,notice.Manifest,ia,sa,network),
+                "Zwei verschiedene signierte Richtlinien gleicher Epoche verhindern Start");
         }
         Check(Entries(after).All(e=>Convert.ToHexString(SHA256.HashData(e.Change.Body))!=secondId),
            "Quarantänisierte Änderung wird nicht weitergereicht");
@@ -274,14 +287,14 @@ static void VerifyPeerAuthority(ECDsa a,ECDsa b,Guid network,DeviceGrant[] grant
     Throws<UnauthorizedAccessException>(()=>new Journal(right,network,grants),"Gesichertes Journal lässt sich nicht ohne Richtlinie öffnen");
 }
 
-static async Task ProbeSecurityLink(Journal source,Journal dest,bool expected){
-    static X509Certificate2 TestLeaf(string name){
-        using var key=RSA.Create(2048);
-        var req=new CertificateRequest("CN="+name,key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
-        using var self=req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-2),DateTimeOffset.UtcNow.AddHours(1));
-        return X509CertificateLoader.LoadPkcs12(self.Export(X509ContentType.Pkcs12),"",
-            OperatingSystem.IsWindows()?X509KeyStorageFlags.UserKeySet:X509KeyStorageFlags.EphemeralKeySet);
-    }
+static X509Certificate2 TestLeaf(string name){
+    using var key=RSA.Create(2048);
+    var req=new CertificateRequest("CN="+name,key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+    using var self=req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-2),DateTimeOffset.UtcNow.AddHours(1));
+    return X509CertificateLoader.LoadPkcs12(self.Export(X509ContentType.Pkcs12),"",
+        OperatingSystem.IsWindows()?X509KeyStorageFlags.UserKeySet:X509KeyStorageFlags.EphemeralKeySet);
+}
+static async Task<PeerSecurityUpdate?> ProbeSecurityLink(Journal source,Journal dest,bool expected){
     using var a=TestLeaf("DEMO Policy Source");using var b=TestLeaf("DEMO Policy Receiver");
     var cursor=new LoopbackLink.PullCursor(LoopbackLink.Pin(a),0);
     using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -292,15 +305,32 @@ static async Task ProbeSecurityLink(Journal source,Journal dest,bool expected){
             var push=LoopbackLink.ServeOneAsync(server,source,a,[LoopbackLink.Pin(b)],budget.Token);
             var pull=LoopbackLink.PullPageAsync((IPEndPoint)server.LocalEndpoint,dest,b,cursor,horizon,budget.Token);
             try{await Task.WhenAll(push,pull);}
-            catch(Exception) when(!expected&&push.Exception?.InnerExceptions.Any(e=>e is InvalidDataException)==true&&
-                pull.Exception?.InnerExceptions.Any(e=>e is IOException or AuthenticationException)==true){
-                Console.WriteLine("OK mTLS-Gegenstelle mit abweichender Sicherheitsrichtlinie erhält keine Fachpakete");return;
+            catch(PeerSecurityUpdate update) when(!expected&&push.IsCompletedSuccessfully){
+                Console.WriteLine("OK mTLS überträgt neuere signierte Richtlinie separat, ohne Fachpakete");return update;
             }
             if(!expected)throw new InvalidOperationException("Ungleiche Richtlinien konnten sich synchronisieren.");
             var result=await pull;
-            if(result.Complete){Console.WriteLine("OK Signierte Benutzerfreigabe bleibt über reales Test-mTLS erhalten");return;}
+            if(result.Complete){Console.WriteLine("OK Signierte Benutzerfreigabe bleibt über reales Test-mTLS erhalten");return null;}
             cursor=result.Cursor;horizon=result.Horizon;
         }finally{server.Stop();}
     }
     throw new InvalidOperationException("Testabgleich hat seinen Horizont nicht erreicht.");
+}
+
+static async Task VerifyRuntimePolicyDelivery(Journal source,Journal stale,long epoch){
+    var aSocket=new TcpListener(IPAddress.Loopback,0);var bSocket=new TcpListener(IPAddress.Loopback,0);
+    int ap,bp;
+    try{
+       aSocket.Start();bSocket.Start();
+       ap=((IPEndPoint)aSocket.LocalEndpoint).Port;bp=((IPEndPoint)bSocket.LocalEndpoint).Port;
+    }finally{aSocket.Stop();bSocket.Stop();}
+    using var a=TestLeaf("DEMO Trust Origin");using var b=TestLeaf("DEMO Trust Stale");
+    var seen=new TaskCompletionSource<PeerSecurityUpdate>(TaskCreationOptions.RunContinuationsAsynchronously);
+    await using var aRun=new LocalPeerRuntime(ap,source,a,[new(LoopbackLink.Pin(b),bp)]);
+    await using var bRun=new LocalPeerRuntime(bp,stale,b,[new(LoopbackLink.Pin(a),ap)],
+        stagePolicy:notice=>{seen.TrySetResult(notice);});
+    var newest=await seen.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    await bRun.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+    Check(bRun.RequiresRestart&&newest.Epoch==epoch&&!newest.Conflict,
+        "Der Peer-Laufzeitpfad stellt den Neustart bereit und beendet Sitzungen mit altem Stand");
 }

@@ -107,7 +107,7 @@
       "id": "P19",
       "expected": "Konflikt zwischen Sicherheitsrichtlinien",
       "status": "component_only",
-      "note": "Zwei mTLS-Testinstanzen mit abweichenden Vertrauensständen tauschen keine Fachpakete aus; automatische Richtlinienverteilung und Auflösung divergierender Sicherheitsstände nicht nachgewiesen."
+      "note": "Registrierte mTLS-Testinstanzen übertragen neuere signierte Richtlinien separat. Neustart aktiviert atomar; divergierende Stände gleicher Epoche sperren den Start. Kein Klinik-Mehrgerätetest."
     },
     {
       "id": "P20",

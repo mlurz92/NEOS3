@@ -10,7 +10,7 @@ namespace Neos.PeerJournal;
 
 // Application-owned runtime. No discovery, service, DNS, external relay or wildcard listener.
 public sealed class LocalPeerRuntime : IAsyncDisposable {
-    public enum Contact { NotChecked, HorizonReached, Unreachable, TimedOut, Rejected, Incomplete }
+    public enum Contact { NotChecked, HorizonReached, Unreachable, TimedOut, Rejected, Incomplete, PolicyUpdate }
     public sealed record Peer(string CertificatePin,int Port,string? Address=null);
     private sealed record RegisteredPeer(string CertificatePin,IPEndPoint Endpoint);
     public sealed record PeerResult(string CertificatePin,Contact Contact,long? Horizon);
@@ -32,18 +32,21 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
     private readonly TimeSpan period;
     private readonly object shutdown=new();
     private Task? close;
+    private readonly Action<PeerSecurityUpdate>? stagePolicy;
+    private int staged;
+    public bool RequiresRestart=>Volatile.Read(ref staged)!=0;
     private Round? last;
     public Round? LastCompletedRound => Volatile.Read(ref last);
     public Task<Round> FirstRound => first.Task;
     public Task Completion => Task.WhenAll(returning,reception);
 
     public LocalPeerRuntime(int port,Journal journal,X509Certificate2 certificate,IEnumerable<Peer> registered,
-        TimeSpan? period=null,string? bindAddress=null) {
+        TimeSpan? period=null,string? bindAddress=null,Action<PeerSecurityUpdate>? stagePolicy=null) {
         if (port is <1024 or >65535) throw new ArgumentOutOfRangeException(nameof(port));
         this.period=period??TimeSpan.FromSeconds(2);
         if (this.period<TimeSpan.FromMilliseconds(50)||this.period>TimeSpan.FromMinutes(1))
             throw new ArgumentOutOfRangeException(nameof(period));
-        this.journal=journal;this.certificate=certificate;
+        this.journal=journal;this.certificate=certificate;this.stagePolicy=stagePolicy;
         var self=LoopbackLink.Pin(certificate);
         var now=DateTime.UtcNow;
         if (!certificate.HasPrivateKey||now<certificate.NotBefore.ToUniversalTime()||now>certificate.NotAfter.ToUniversalTime())
@@ -131,6 +134,12 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
                 if(pull.Complete) return new(peer.CertificatePin,Contact.HorizonReached,horizon);
             }
             return new(peer.CertificatePin,Contact.Incomplete,horizon);
+        } catch(PeerSecurityUpdate update) {
+            if(Interlocked.CompareExchange(ref staged,1,0)==0){
+                lifetime.Cancel();listener.Stop();
+                stagePolicy?.Invoke(update);
+            }
+            return new(peer.CertificatePin,Contact.PolicyUpdate,horizon);
         } catch(SocketException e) when(e.SocketErrorCode is SocketError.ConnectionRefused or SocketError.HostUnreachable) {
             return new(peer.CertificatePin,Contact.Unreachable,horizon);
         } catch(OperationCanceledException) {

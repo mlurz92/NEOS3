@@ -48,7 +48,12 @@ internal static class ProtectedPeerStart {
      opening=Task.Run(()=>Open(root,FindLocalCertificate),cancellation.Token);
      try{
       var session=await opening;
-      var round=await session.Runtime.FirstRound.WaitAsync(cancellation.Token);
+      LocalPeerRuntime.Round round;
+      try{round=await session.Runtime.FirstRound.WaitAsync(cancellation.Token);}
+      catch(OperationCanceledException) when(session.Runtime.RequiresRestart){
+       notice.Text="Die Sicherheitsrichtlinie hat sich geändert. Bitte NEOS neu starten.";
+       return;
+      }
       if(cancellation.IsCancellationRequested)return;
       if(round.AllConfiguredHorizonsReached){ShowModuleWindow(session);return;}
       notice.Text="Kein vollständiger Abgleich mit den konfigurierten Test-Peers. Der lokale Stand ist verschlüsselt, aber nur für fiktive Daten.";
@@ -68,7 +73,7 @@ internal static class ProtectedPeerStart {
      if(!session.Data.Session.IsActive){proceed.Visibility=Visibility.Collapsed;notice.Text="Sitzung abgelaufen. NEOS erneut starten.";return;}
 
      var window=new MainWindow(session.Data,session.Runtime){Title="NEOS3 · Geschützter Peer-Test · Fiktive Daten"};
-     ProtectWindowSession(app,window,session.Data);
+     ProtectWindowSession(app,window,session.Data,session.Runtime);
      window.Closed+=(_,_)=>app.Shutdown();
      handingOver=true;
      app.MainWindow=window;
@@ -85,7 +90,7 @@ internal static class ProtectedPeerStart {
     }
  }
 
- private static void ProtectWindowSession(Application app,Window window,AuthorizedPeerData data){
+ private static void ProtectWindowSession(Application app,Window window,AuthorizedPeerData data,LocalPeerRuntime runtime){
     var role=data.Session;
     long lastInput=Stopwatch.GetTimestamp();
     var timer=new DispatcherTimer(DispatcherPriority.Send){Interval=TimeSpan.FromSeconds(1)};
@@ -95,8 +100,12 @@ internal static class ProtectedPeerStart {
      role.End();
      if(locking)return;
      locking=true;timer.Stop();
-     try{foreach(Window item in app.Windows.Cast<Window>().ToArray())item.Hide();}
-     finally{app.Shutdown();}
+     try{
+      foreach(Window item in app.Windows.Cast<Window>().ToArray())item.Hide();
+      if(runtime.RequiresRestart)MessageBox.Show(
+        "Die Sicherheitsrichtlinie hat sich geändert. Bitte NEOS neu starten.",
+        "NEOS3 · Geschützte Sitzung",MessageBoxButton.OK,MessageBoxImage.Information);
+     }finally{app.Shutdown();}
     }
     void ResetActivity(object sender,PreProcessInputEventArgs e){
      if(e.StagingItem.Input is KeyEventArgs {IsDown:true} or MouseButtonEventArgs {ButtonState:MouseButtonState.Pressed})
@@ -108,7 +117,7 @@ internal static class ProtectedPeerStart {
      role.End();_ = window.Dispatcher.BeginInvoke(DispatcherPriority.Send,new Action(CloseProtected));
     }
     timer.Tick+=async (_,_)=>{
-     if(!role.IsActive||Stopwatch.GetElapsedTime(lastInput)>=TimeSpan.FromMinutes(10)){CloseProtected();return;}
+     if(runtime.RequiresRestart||!role.IsActive||Stopwatch.GetElapsedTime(lastInput)>=TimeSpan.FromMinutes(10)){CloseProtected();return;}
      if(checking)return;
      checking=true;
      try{await Task.Run(data.SecurityStatus);}
@@ -201,7 +210,7 @@ internal static class ProtectedPeerStart {
       try{session.Data.Read("patients");throw new InvalidOperationException("Patienten ohne Leserecht sichtbar.");}
       catch(UnauthorizedAccessException){lines.Add("OK Geschützter Start: Patientenansicht ohne Rollenrecht gesperrt");}
       var window=new MainWindow(session.Data,session.Runtime){ShowInTaskbar=false,Left=-1600};
-      ProtectWindowSession(app,window,session.Data);
+      ProtectWindowSession(app,window,session.Data,session.Runtime);
       Exception? uiFailure=null;
       bool checkedScreens=false;
       window.ContentRendered+=async (_,_)=>{
@@ -220,6 +229,12 @@ internal static class ProtectedPeerStart {
       catch(UnauthorizedAccessException){lines.Add("OK Geschützter Start: Sitzungsende sperrt Fachzugriff");}
 
      }finally{session.DisposeAsync().AsTask().GetAwaiter().GetResult();}
+     var renewal=Sign(new PeerSecurityDocument(PeerSecurityPolicy.Domain,network,2,[],now.AddMinutes(-1),now.AddHours(1)));
+     StagePolicy(root,network,renewal);
+     if(PeerSecurityPolicy.SelectStartup(profile.SecurityManifest!,ReadStagedPolicy(root,network),
+         profile.ItAnchor!,profile.SecurityAnchor!,network).Epoch!=2)
+       throw new InvalidOperationException("Zwischengespeicherte Richtlinie wurde nicht übernommen.");
+     lines.Add("OK Geschützter Start: DPAPI-Ablage stellt die signierte neuere Richtlinie beim Start bereit");
      File.WriteAllLines(report,lines);return 0;
     }catch(Exception e){File.WriteAllText(report,"FAILED: "+e);return 2;}
     finally{Directory.Delete(root,true);}
@@ -254,7 +269,8 @@ internal static class ProtectedPeerStart {
       throw new AuthenticationException("Lokaler Autor fehlt in der Gerätefreigabe.");
      role=PeerRoleSession.Verify(profile.UserRole,profile.ItAnchor,profile.SecurityAnchor,profile.Network,
          Protocol.Identity(author),WindowsSid(),profile.MinimumRoleEpoch);
-     var policy=PeerSecurityPolicy.Verify(profile.SecurityManifest,profile.ItAnchor,profile.SecurityAnchor,profile.Network);
+     var policy=PeerSecurityPolicy.SelectStartup(profile.SecurityManifest,ReadStagedPolicy(root,profile.Network),
+        profile.ItAnchor,profile.SecurityAnchor,profile.Network);
      if(!policy.AllowsSession(role))throw new UnauthorizedAccessException("Verifizierte Benutzerrolle ist gesperrt.");
      string database=Path.Combine(root,"peer.sqlite");
      byte[] key=WindowsPeerKey.Read(Path.Combine(root,"peer.key.dpapi"),profile.Network);
@@ -263,13 +279,40 @@ internal static class ProtectedPeerStart {
      var data=new AuthorizedPeerData(journal,author,role);
      // Refuse to show an unverified bootstrap, an empty standby, or a projected conflict.
      data.ValidateProjection();
-     runtime=new LocalPeerRuntime(profile.Port,journal,tls,profile.Registered,bindAddress:profile.BindAddress);
+     runtime=new LocalPeerRuntime(profile.Port,journal,tls,profile.Registered,bindAddress:profile.BindAddress,
+       stagePolicy:update=>{StagePolicy(root,profile.Network,update.Manifest);role.End();});
      return new(journal,runtime,data,author,signing,tls);
     }catch{
      try{runtime?.DisposeAsync().AsTask().GetAwaiter().GetResult();}
      finally{role?.End();journal?.Dispose();author?.Dispose();signing?.Dispose();tls?.Dispose();}
      throw;
     }
+ }
+ private static byte[] PolicyEntropy(Guid network)=>System.Text.Encoding.UTF8.GetBytes("NEOS3-staged-peer-security-v1:"+network.ToString("N"));
+ private static SignedPeerRole? ReadStagedPolicy(string root,Guid network){
+    var path=ProtectedLocalPath.FileAt(Path.Combine(root,"peer-policy.dpapi"));
+    FileStream file;
+    try{file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);}
+    catch(FileNotFoundException){return null;}
+    using(file){
+     if(file.Length is <24 or >400*1024)throw new IOException("Ungültige lokale Richtliniendatei.");
+     byte[] blob=new byte[(int)file.Length];file.ReadExactly(blob);
+     byte[] raw=ProtectedData.Unprotect(blob,PolicyEntropy(network),DataProtectionScope.CurrentUser);
+     try{return JsonSerializer.Deserialize<SignedPeerRole>(raw)??throw new IOException("Zugestellte Richtlinie fehlt.");}
+     finally{CryptographicOperations.ZeroMemory(raw);}
+    }
+ }
+ private static void StagePolicy(string root,Guid network,SignedPeerRole signed){
+    var path=ProtectedLocalPath.FileAt(Path.Combine(root,"peer-policy.dpapi"));
+    string temp=ProtectedLocalPath.FileAt(Path.Combine(root,".peer-policy-"+Guid.NewGuid().ToString("N")+".part"));
+    byte[] raw=JsonSerializer.SerializeToUtf8Bytes(signed);
+    try{
+     byte[] blob=ProtectedData.Protect(raw,PolicyEntropy(network),DataProtectionScope.CurrentUser);
+     using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+      file.Write(blob);file.Flush(flushToDisk:true);
+     }
+     File.Move(temp,path,overwrite:true);
+    }finally{CryptographicOperations.ZeroMemory(raw);File.Delete(temp);}
  }
  private static Profile ReadProfile(string path){
     using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);

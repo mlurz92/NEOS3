@@ -8,6 +8,15 @@ public sealed partial class Journal {
     private readonly PeerSecurityPolicy? securityPolicy;
     internal string? SecurityTag=>securityPolicy?.Tag;
 
+    internal SignedPeerRole ExportPolicy(){
+        CheckSecurityStatus();
+        return securityPolicy?.Export()??throw PeerRoleSession.Denied();
+    }
+    internal PeerSecurityUpdate AcceptPolicyNotice(SignedPeerRole signed,string tag){
+        var baseline=securityPolicy??throw PeerRoleSession.Denied();
+        var proposal=baseline.Propose(signed,tag);
+        return new(proposal.Export(),proposal.Epoch,!proposal.CanReplace(baseline));
+    }
     internal void DemandRole(PeerRoleSession role){
         if(securityPolicy is not null&&!securityPolicy.AllowsSession(role))throw PeerRoleSession.Denied();
     }

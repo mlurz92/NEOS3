@@ -58,6 +58,26 @@ public sealed class PeerSecurityPolicy {
             throw PeerRoleSession.Denied();
         }
     }
+    public static PeerSecurityPolicy SelectStartup(SignedPeerRole provisioned,SignedPeerRole? received,
+        byte[] it,byte[] security,Guid network){
+        var baseline=ReadManifest(provisioned,it,security,network,true);
+        if(received is null){
+            if(!baseline.IsCurrent)throw PeerRoleSession.Denied();
+            return baseline;
+        }
+        var remote=ReadManifest(received,it,security,network,true);
+        var selected=remote.Epoch>=baseline.Epoch?remote:baseline;
+        var earlier=ReferenceEquals(selected,remote)?baseline:remote;
+        if(!selected.IsCurrent||!selected.CanReplace(earlier))throw PeerRoleSession.Denied();
+        return selected;
+    }
+
+    internal SignedPeerRole Export()=>new(signature.Payload.ToArray(),signature.ItSignature.ToArray(),signature.SecuritySignature.ToArray());
+    internal PeerSecurityPolicy Propose(SignedPeerRole signed,string tag){
+        var received=Verify(signed,itAnchor,securityAnchor,Network);
+        if(received.Tag!=tag||received.Epoch<Epoch||received.Tag==Tag)throw PeerRoleSession.Denied();
+        return received;
+    }
     internal byte[] Save()=>JsonSerializer.SerializeToUtf8Bytes(signature);
     internal PeerSecurityPolicy ReadPrevious(byte[] prior){
         if(prior.Length>400*1024)throw PeerRoleSession.Denied();
