@@ -6,15 +6,39 @@ using Microsoft.Data.Sqlite;
 namespace Neos.PeerJournal;
 
 // Separate synthetic journal; never points at NEOS's clinical or legacy database.
-public sealed class Journal {
+public sealed class Journal : IDisposable {
     private const int AppId = 1313882704;
     private readonly string connection;
+    private readonly object keyGate=new();
+    private byte[]? atRestKey;
+    private readonly bool protectedStorage;
+    private bool disposed;
     private readonly Guid network;
     internal Guid Network => network;
     internal string StoragePath {get;}
     private readonly Dictionary<string, DeviceGrant> trust;
 
-    public Journal(string path, Guid network, IEnumerable<DeviceGrant> enrolled) {
+    public Journal(string path, Guid network, IEnumerable<DeviceGrant> enrolled)
+        :this(path,network,enrolled,default,false,false) {}
+
+    public static Journal OpenEncrypted(string path,Guid network,IEnumerable<DeviceGrant> enrolled,ReadOnlySpan<byte> key,bool requireExisting=false) {
+        if(key.Length!=32)throw new ArgumentException("Ein 256-Bit-Journalschlüssel ist erforderlich.");
+        RequireCipherEngine();
+        return new Journal(ProtectedLocalPath.FileAt(path),network,enrolled,key,true,requireExisting);
+    }
+
+    private static void RequireCipherEngine(){
+        using var probe=new SqliteConnection("Data Source=:memory:;Pooling=False");
+        probe.Open();
+        RequireCipher(probe);
+    }
+    private static void RequireCipher(SqliteConnection connection){
+        using var probe=Cmd(connection,null,"PRAGMA cipher_version;");
+        if(probe.ExecuteScalar() is not string { Length:>0 })
+            throw new PlatformNotSupportedException("Der Build enthält keine nachweislich aktive SQLCipher-Engine.");
+    }
+
+    private Journal(string path,Guid network,IEnumerable<DeviceGrant> enrolled,ReadOnlySpan<byte> key,bool encrypted,bool requireExisting) {
         if (network == Guid.Empty) throw new ArgumentException("Netzkennung fehlt.");
         this.network = network;
         trust = new(StringComparer.Ordinal);
@@ -27,13 +51,18 @@ public sealed class Journal {
         if (trust.Count < 1) throw new ArgumentException("Geräteliste ist leer.");
         StoragePath=Path.GetFullPath(path);
         connection = new SqliteConnectionStringBuilder {
-            DataSource = StoragePath, ForeignKeys = true, Pooling = false, DefaultTimeout = 5
+            DataSource = StoragePath, ForeignKeys = true, Pooling = false, DefaultTimeout = 5,
+            Mode=requireExisting?SqliteOpenMode.ReadWrite:SqliteOpenMode.ReadWriteCreate
         }.ToString();
+        protectedStorage=encrypted;
+        atRestKey=encrypted?key.ToArray():null;
+        try{
         using var c = Open();
         using (var tx = c.BeginTransaction()) {
             using var app = Cmd(c, tx, "PRAGMA application_id;");
             long existing = (long)app.ExecuteScalar()!;
             if (existing == 0) {
+                if(requireExisting)throw new InvalidDataException("Vorhandener Peer-Datenbestand ist nicht initialisiert.");
                 using var inspect = Cmd(c, tx, "SELECT count(*) FROM sqlite_schema WHERE substr(name,1,7) <> 'sqlite_';");
                 if ((long)inspect.ExecuteScalar()! != 0) throw new InvalidDataException("Fremde Datenbank wird nicht übernommen.");
                 using var create = Cmd(c, tx, """
@@ -57,6 +86,22 @@ public sealed class Journal {
         }
         using var journal = Cmd(c, null, "PRAGMA journal_mode=WAL;");
         if (!Equals(journal.ExecuteScalar(), "wal")) throw new IOException("Dauerhaftes lokales WAL konnte nicht aktiviert werden.");
+        }catch{Dispose();throw;}
+    }
+
+    public void Dispose(){
+        lock(keyGate){
+            if(disposed)return;
+            disposed=true;
+            if(atRestKey is not null)CryptographicOperations.ZeroMemory(atRestKey);
+            atRestKey=null;
+        }
+    }
+
+    internal long CurrentSequence(){
+        using var c=Open();
+        using var read=Cmd(c,null,"SELECT COALESCE(MAX(seq),0) FROM ops;");
+        return (long)read.ExecuteScalar()!;
     }
 
     internal sealed record Snapshot(long Sequence,Unsettled Unsettled,RecordState[] Records,ChangeSet[] Genesis);
@@ -318,10 +363,28 @@ public sealed class Journal {
     }
 
     private SqliteConnection Open() {
-        var c = new SqliteConnection(connection);
+        SqliteConnection c;
+        lock(keyGate){
+            ObjectDisposedException.ThrowIf(disposed,this);
+            if(protectedStorage){
+                ProtectedLocalPath.FileAt(StoragePath);
+                ProtectedLocalPath.CheckFile(StoragePath+"-wal");
+                ProtectedLocalPath.CheckFile(StoragePath+"-shm");
+                var options=new SqliteConnectionStringBuilder(connection){
+                    // SQLCipher interprets this hex form as a raw 256-bit key, not a passphrase.
+                    Password="x'"+Convert.ToHexString(atRestKey!)+"'"
+                };
+                c=new SqliteConnection(options.ToString());
+            }else c=new SqliteConnection(connection);
+        }
         try {
             c.Open();
-            using var m = Cmd(c, null, "PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;");
+            if(protectedStorage){
+                RequireCipher(c);
+                using var verify=Cmd(c,null,"SELECT count(*) FROM sqlite_schema;");
+                _=verify.ExecuteScalar(); // Prove key/database readability before any write or DDL.
+            }
+            using var m = Cmd(c, null, "PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;");
             m.ExecuteNonQuery();
             return c;
         } catch { c.Dispose(); throw; }

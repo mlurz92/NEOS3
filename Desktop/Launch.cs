@@ -38,7 +38,14 @@ internal static class Launch {
   if(args is ["--peer-demo"])return PeerTrialWindow.Run(app,null);
   if(args is ["--peer-window-smoke",var peerResult]&&Path.GetFileName(peerResult)=="neos-peer-ui-smoke.txt")
    return PeerTrialWindow.Run(app,peerResult);
+#if NEOS_CIPHER
+  if(args is ["--protected-peer-smoke",var protectedResult]&&Path.GetFileName(protectedResult)=="neos-protected-peer-smoke.txt")
+   return ProtectedPeerStart.Smoke(protectedResult);
+#endif
   if(args.Length>0)return 4;
+#if NEOS_CIPHER
+  return ProtectedPeerStart.Run(app);
+#else
   try{
    string home=UserInstall.IsInstalled(AppContext.BaseDirectory,UserInstall.WindowsInstallRoot())
        ?UserInstall.WindowsStateRoot():AppContext.BaseDirectory;
@@ -52,6 +59,7 @@ internal static class Launch {
     store.Initialize();store.Seed();return app.Run(new MainWindow(store));
    }
   }catch(Exception e){MessageBox.Show("NEOS konnte nicht starten. Entpacken Sie das ZIP in einen beschreibbaren Ordner.\n\n"+e.Message,"NEOS · Startfehler",MessageBoxButton.OK,MessageBoxImage.Error);return 1;}
+#endif
  }
 }
 internal sealed class MainWindow:Window {
@@ -75,7 +83,7 @@ internal sealed class MainWindow:Window {
  static RowDefinition Auto()=>new(){Height=GridLength.Auto};
  static DateOnly Monday(DateOnly d)=>d.AddDays(-((int)d.DayOfWeek+6)%7);
  static string Iso(DateOnly d)=>d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
- public MainWindow(IData data){
+ public MainWindow(IData data,Neos.PeerJournal.LocalPeerRuntime? peerRuntime=null){
   lan=data as LanStore;if(lan is not null)cache=new(lan);store=cache is not null?cache:data;Title="NEOS · Neuroradiologisches Organisations- und Ressourcen-System · TEST";Width=1390;Height=865;MinWidth=640;MinHeight=490;FontFamily=new FontFamily("Segoe UI");FontSize=14;Background=Milk;Foreground=Ink;WindowStartupLocation=WindowStartupLocation.CenterScreen;
   Icon=BitmapFrame.Create(new Uri("pack://application:,,,/NeosIcon.ico"));
   UseLayoutRounding=true;SnapsToDevicePixels=true;
@@ -88,7 +96,11 @@ internal sealed class MainWindow:Window {
   title.Children.Add(Text("Klinik für Neuroradiologie  |  Klinikum St. Georg Leipzig",13,Deep));At(header,title,0,1);
   if(Artwork("header.png",150,86) is Image brain){brain.Opacity=.35;brain.HorizontalAlignment=HorizontalAlignment.Right;brain.Margin=new(0,0,35,0);At(header,brain,0,1);}
   var who=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new(8,0,8,0)};
-  who.Children.Add(Text(DateTime.Today.ToString("ddd, dd.MM.yyyy",CultureInfo.GetCultureInfo("de-DE")),13,Paper,true));who.Children.Add(Text(data is Neos.PeerJournal.PeerModuleData?"PEER-MODULTEST · FIKTIVE DATEN":lan is not null?"KLINIKNETZ-TEST · FIKTIVE DATEN":"EINZELPLATZ · FIKTIVE DATEN",11,Paper,true));At(header,who,0,2);
+  who.Children.Add(Text(DateTime.Today.ToString("ddd, dd.MM.yyyy",CultureInfo.GetCultureInfo("de-DE")),13,Paper,true));
+  who.Children.Add(Text(data is Neos.PeerJournal.PeerModuleData?"PEER-MODULTEST · FIKTIVE DATEN":lan is not null?"KLINIKNETZ-TEST · FIKTIVE DATEN":"EINZELPLATZ · FIKTIVE DATEN",11,Paper,true));
+  var peerStatus=Text("",11,Paper);
+  if(peerRuntime is not null){who.Children.Add(peerStatus);AutomationProperties.SetLiveSetting(peerStatus,AutomationLiveSetting.Polite);}
+  At(header,who,0,2);
   At(root,header);Grid.SetColumnSpan(header,2);
   var rail=new DockPanel{Background=new LinearGradientBrush(System.Windows.Media.Color.FromRgb(10,37,62),System.Windows.Media.Color.FromRgb(12,56,85),90),LastChildFill=true};
   if(Artwork("sidebar.png",136,136) is Image side){side.Opacity=.55;side.Margin=new(12);DockPanel.SetDock(side,Dock.Bottom);rail.Children.Add(side);}
@@ -127,6 +139,28 @@ internal sealed class MainWindow:Window {
    }
    Render();
   }};Render();
+  if(peerRuntime is not null&&data is Neos.PeerJournal.PeerModuleData peerData){
+   var peerTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+   bool peerChecking=false, peerClosed=false;long? peerSeen=null;
+   void ShowPeerStatus(){
+    var round=peerRuntime.LastCompletedRound;
+    string status=round is null?"Startabgleich läuft …":round.AllConfiguredHorizonsReached
+     ? "Eingehenden Peer-Stand abgeglichen" : "Offline oder nur teilweise abgeglichen";
+    if(peerStatus.Text!=status)peerStatus.Text=status;
+   }
+   ShowPeerStatus();
+   peerTimer.Tick+=async (_,_)=>{
+    ShowPeerStatus();
+    if(peerChecking||!CanPoll())return;
+    peerChecking=true;
+    try{
+     long v=await Task.Run(peerData.Revision);
+     if(!peerClosed&&CanPoll()&&v!=peerSeen){peerSeen=v;Render();}
+    }catch(Exception){if(!peerClosed)feedback.Text="Peer-Stand konnte nicht geprüft werden.";}
+    finally{peerChecking=false;}
+   };
+   peerTimer.Start();Closed+=(_,_)=>{peerClosed=true;peerTimer.Stop();};
+  }
   if(lan is LanStore remote){
    var polling=new DispatcherTimer{Interval=TimeSpan.FromSeconds(8)};bool checking=false;long? seen=null;
    polling.Tick+=async (_,_)=>{

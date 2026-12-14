@@ -1,0 +1,44 @@
+name: NEOS3 Geschützter Peer-Kandidat
+on:
+  push:
+    branches: [work/peer-offline-journal]
+  pull_request:
+    branches: [main]
+    paths: ['PeerJournal/**', 'PeerProtectedChecks/**', 'Core/**', 'Desktop/**', '.github/workflows/neos3-protected-peer.yml']
+permissions:
+  contents: read
+jobs:
+  verify-cipher:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.100
+      - name: SQLCipher, aktives WAL, lokale Schlüssel und Replikation
+        run: dotnet run --project PeerProtectedChecks -c Release -p:NeosCipher=true -- encrypted
+      - name: Geschützten nativen Windows-Startpfad ausführen
+        if: matrix.os == 'windows-2022'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base=Join-Path $env:RUNNER_TEMP 'protected-peer-smoke'
+          $exeDir=Join-Path $base 'client'
+          dotnet publish Desktop/NEOS.csproj -c Release -r win-x64 --self-contained '-p:RuntimeFrameworkVersion=10.0.11' -p:NeosCipher=true -o $exeDir
+          if ($LASTEXITCODE -ne 0) { throw 'Geschützter Windows-Kandidat konnte nicht gebaut werden.' }
+          $result=Join-Path $base 'neos-protected-peer-smoke.txt'
+          $p=Start-Process (Join-Path $exeDir 'NEOS.exe') -ArgumentList "--protected-peer-smoke `"$result`"" -PassThru
+          if (!$p.WaitForExit(60000)) { $p.Kill(); throw 'Geschützter Startpfad hat das Zeitlimit überschritten.' }
+          if (!(Test-Path -LiteralPath $result)) { throw 'Startprüfprotokoll fehlt.' }
+          $lines=@(Get-Content -LiteralPath $result)
+          $lines | Write-Output
+          if ($p.ExitCode -ne 0 -or @($lines | Where-Object { $_ -like 'OK Geschützter Start:*' }).Count -ne 3) {
+            throw 'Geschützter Startpfad nicht bestanden.'
+          }

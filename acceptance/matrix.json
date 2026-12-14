@@ -241,7 +241,8 @@
     {
       "id": "P45",
       "expected": "Schutz und Integrität aller lokalen Kopien",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Verschlüsselte Seiten/WAL, falscher Schlüssel, beschädigte Seite, Windows-Schlüsselumschlag und geschützter Teststart. Kein vollständiger Betreiber-/Backup-/Privilegien-Nachweis."
     },
     {
       "id": "P46",
@@ -371,7 +372,8 @@
     {
       "id": "S24",
       "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 24",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "SQLCipher-Kandidat verschlüsselt das laufende Journal einschließlich WAL; geschützter Start mit fiktivem Profil. Geprüfte Produktionsbereitstellung, Datenschutz- und Betriebsabnahme offen."
     },
     {
       "id": "S25",

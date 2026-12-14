@@ -16,6 +16,7 @@ namespace Neos.PeerJournal;
 /// <summary>Synthetic relational peer adapter. Holds only a disposable in-memory SQL projection;
 /// authoritative mutations are signed and published once to the peer journal.</summary>
 public sealed class PeerModuleData(Journal journal,ECDsa device,string actor):IData {
+    public long Revision()=>journal.CurrentSequence();
     public DataTable Read(string table,DateOnly? from=null,DateOnly? to=null)=>ReadOnly(s=>s.Read(table,from,to));
     public DataTable Audit()=>ReadOnly(s=>s.Audit());
     public DataTable Overlaps(DateOnly date)=>ReadOnly(s=>s.Overlaps(date));

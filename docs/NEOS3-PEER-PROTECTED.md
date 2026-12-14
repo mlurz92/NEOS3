@@ -1,0 +1,17 @@
+# NEOS3 · Geschützter Peer-Kandidat
+
+**Fiktiver, isolierter Entwicklungsnachweis.** Kein freigegebener Klinik-Build. Der optionale Kandidatenbuild mit NeosCipher=true bezieht SQLCipher über einen fest versionierten Community-Provider (SQLitePCLRaw.bundle_e_sqlcipher 2.1.11). Dessen Bibliotheks-/Schwachstellenbeurteilung und Betreiberfreigabe sind für den Produktiveinsatz noch erforderlich. Der Standardbuild behält den bisherigen Einzelplatz-/LAN-**Testpfad** und zeigt sich nicht als geschützter Peer-Produktivbuild.
+
+## Lokale Verschlüsselung
+
+- Ausschließlich der geschützte Journal-Öffnungspfad verlangt einen 256-Bit-Schlüssel. Er prüft SQLCipher **vor Dateianlage** und prüft Verschlüsselungsengine sowie Lesbarkeit vor jeder Anwendungsschreiboperation. Ein fehlender oder falscher Schlüssel, ein beschädigter Header und ein ungeschützter Altbestand werden abgewiesen. Die reguläre geschützte Öffnung verlangt ein bereits initialisiertes Journal und legt keine Ersatzdatenbank an.
+- SQLCipher schützt die Journal-Datenbankseiten einschließlich über das WAL geschriebener Datenseiten. Die Tests verifizieren mit aktivem WAL den fehlenden Klartextmarker, falschen Schlüssel, Manipulation, Neuöffnung und Replikation zwischen separat verschlüsselten Journalen. Dateinamen, Dateigrößen, Betriebssystemmetadaten und Prozessspeicher werden dadurch nicht verschlüsselt. Temp-Speicher in SQL bleibt im Arbeitsspeicher; die relationale Fachansicht nutzt eine gesonderte In-Memory-Projektion.
+- Windows bindet die für diese Instanz zufällig erzeugte Schlüsseldatei per CurrentUser-DPAPI an das Benutzerprofil; die Netzkennung ist zusätzlich gebunden. Schlüsselumschläge werden nicht überschrieben; Umleitung, UNC und ungeeignete Laufwerke werden abgewiesen. Bereitstellung, Rechte auf Verzeichnisse, Wiederherstellung und Wechsel von Geräten bleiben Betreiberprozesse. DPAPI ersetzt keine Authentisierung klinischer Nutzer, Zugriffstrennung oder Absicherung gegen privilegierte lokale Prozesse.
+
+## Geschützter Windows-Start
+
+Im Kandidatenbuild führt der normale Start ausschließlich zum geschützten Peer-Testpfad. Er liest ein vorab bereitgestelltes, DPAPI-geschütztes **fiktives** Profil unter %LOCALAPPDATA%/NEOS3/Peer-Testprofil und verlangt vorhandene getrennte Signatur-/TLS-Zertifikate im Windows-Benutzerkonto, Netzkennung, Gerätegrants und vorhandene Replik. Wenn Profil oder Journal fehlen, bleibt der Start gesperrt; es gibt keinen Einzelplatz-, Server- oder Klartext-Fallback. Der Netzwerkpfad bleibt **auf Loopback begrenzt**. Offline-Weiterarbeit ist nur über den ausdrücklichen Hinweis für diese fiktiven Daten erreichbar. Die Fachansicht zeigt den Abgleichstatus und aktualisiert bei ruhender Bearbeitung.
+
+Der Starttest --protected-peer-smoke prüft im nativen Windows-Kandidaten die gleiche Startlogik mit einem temporären fiktiven Profil, erzeugten Testzertifikaten und einem verschlüsselten Journal. Keine Zertifikate werden für den Test in den Benutzerspeicher importiert. Das ist keine Abnahme realer Windows-Zertifikate, des Klinik-LAN oder eines unverschlüsselten Produktions-Altbestands.
+
+Offen vor Produktivfreigabe: signierte Klinik-Bereitstellung und Geräte-/Benutzer-/Rollenverwaltung, Rollenbindung an Fachaktionen, direkte Verbindungen zwischen genehmigten Klinikrechnern, Konfliktabläufe je Fachmodul, Backup-/Schlüsselwiederherstellungsübungen, Referenzlast, Code-/Dependency-Prüfung, signierte Auslieferung und Abnahme des konkreten vollständigen Builds.
