@@ -10,7 +10,7 @@ permissions:
   contents: read
 concurrency:
   group: neos3-prerelease
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   build-test-release:
     if: github.repository == 'mlurz92/NEOS3' && github.ref == 'refs/heads/main'

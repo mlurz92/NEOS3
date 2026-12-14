@@ -37,6 +37,10 @@ $setupSmoke=Join-Path $base 'neos-setup-smoke.txt'
 Run { $p=Start-Process $outExe -ArgumentList "--smoke-test `"$setupSmoke`"" -PassThru; if (!$p.WaitForExit(90000)) { $p.Kill(); throw 'Setup-Testrun hat das Zeitlimit überschritten.' }; if ($p.ExitCode -ne 0) { throw 'Installationstest fehlgeschlagen.' }; $global:LASTEXITCODE=0 }
 $testInstall=(Get-Content $setupSmoke -Raw).Trim()
 if (!(Test-Path $testInstall) -or [IO.Path]::GetFileName($testInstall) -ne 'NEOS.exe') { throw 'Setup-Installation wurde nicht nachgewiesen.' }
+foreach ($link in @('smoke-desktop','smoke-start')) {
+ if (!(Test-Path (Join-Path $base "$link/NEOS3 Testversion.lnk"))) { throw "Setup-Verknüpfung fehlt: $link" }
+}
+
 Run { $p=Start-Process $outExe -ArgumentList "--smoke-test `"$setupSmoke`"" -PassThru; if (!$p.WaitForExit(90000)) { $p.Kill(); throw 'Setup-Wiederholung hat das Zeitlimit überschritten.' }; if ($p.ExitCode -ne 0) { throw 'Setup-Wiederholungsprüfung fehlgeschlagen.' }; $global:LASTEXITCODE=0 }
 Get-ChildItem $base -File | Where-Object { $_.Extension -in @('.zip','.exe') } | Sort-Object Name |
  ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.Name } |
