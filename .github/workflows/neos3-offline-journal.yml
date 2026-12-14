@@ -4,7 +4,7 @@ on:
     branches: [work/peer-offline-journal]
   pull_request:
     branches: [main]
-    paths: ['PeerJournal/**', 'PeerJournalChecks/**', 'acceptance/**', '.github/workflows/neos3-offline-journal.yml']
+    paths: ['PeerJournal/**', 'PeerJournalChecks/**', 'acceptance/**', 'Desktop/**', 'scripts/Check-PeerWindows.ps1', '.github/workflows/neos3-offline-journal.yml']
 permissions:
   contents: read
 jobs:
@@ -25,3 +25,7 @@ jobs:
       - run: dotnet run --project PeerJournalChecks -c Release
       - run: python acceptance/check.py validate acceptance/matrix.json
       - run: python acceptance/check_test.py
+      - name: WPF-Navigation und Peer-Testfenster ausführen
+        if: matrix.os == 'windows-2022'
+        shell: pwsh
+        run: ./scripts/Check-PeerWindows.ps1

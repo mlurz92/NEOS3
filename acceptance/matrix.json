@@ -145,7 +145,8 @@
     {
       "id": "P27",
       "expected": "Editor, Paste-Transaktion und Undo",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Synthetische WPF-Aufgabe: Änderungen der Gegenstelle erhalten den Entwurf, alter Stand wird nicht überschrieben; kein Paste/Undo-Nachweis aller Module."
     },
     {
       "id": "P28",
@@ -215,13 +216,14 @@
     {
       "id": "P41",
       "expected": "Layout, DPI und barrierearme Bedienung",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Startkontrast der WPF-Seitenleiste geprüft; DPI-, Druck-, Theme- und vollständige Tastaturabnahme offen."
     },
     {
       "id": "P42",
       "expected": "Vollständig beendeter Prozess und Port",
       "status": "component_only",
-      "note": "Dispose beendet Loopback-Aufgaben und Port. Kein Betriebstest des Windows-Clients."
+      "note": "Natives Testfenster beendet beide Loopback-Sitzungen und Ports; kein Nachweis des vollständig integrierten Klinik-Clients."
     },
     {
       "id": "P43",

@@ -33,6 +33,9 @@ internal static class Launch {
    }catch(Exception e){File.WriteAllText(result,"FAILED: "+e);return 3;}
    finally{try{Directory.Delete(temp,true);}catch(IOException){}}
   }
+  if(args is ["--peer-demo"])return PeerTrialWindow.Run(app,null);
+  if(args is ["--peer-window-smoke",var peerResult]&&Path.GetFileName(peerResult)=="neos-peer-ui-smoke.txt")
+   return PeerTrialWindow.Run(app,peerResult);
   if(args.Length>0)return 4;
   try{
    string home=UserInstall.IsInstalled(AppContext.BaseDirectory,UserInstall.WindowsInstallRoot())
@@ -89,15 +92,21 @@ internal sealed class MainWindow:Window {
   if(Artwork("sidebar.png",136,136) is Image side){side.Opacity=.55;side.Margin=new(12);DockPanel.SetDock(side,Dock.Bottom);rail.Children.Add(side);}
   menu.Margin=new(9,12,9,10);rail.Children.Add(new ScrollViewer{Content=menu,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});At(root,rail,1,0);
   for(int i=0;i<Modules.Length;i++){
-   string m=Modules[i];var b=Button("   "+Symbols[i]+"     "+m,()=>Navigate(m));
-   AutomationProperties.SetName(b,m);b.HorizontalContentAlignment=HorizontalAlignment.Left;b.Foreground=Paper;b.Background=Deep;b.BorderThickness=new(0);b.Padding=Pad(2,8);b.Margin=new(0,0,0,4);nav.Add(b);menu.Children.Add(b);
+   string m=Modules[i];
+   var b=new Button{Template=StudioChrome.NavigationButton,Background=Deep,Foreground=Paper,BorderBrush=Brushes.Transparent,
+    HorizontalContentAlignment=HorizontalAlignment.Left,Padding=Pad(9,8),Margin=new(0,0,0,4),MinHeight=36,Cursor=Cursors.Hand};
+   var label=new TextBlock{Text=Symbols[i]+"     "+m,TextTrimming=TextTrimming.CharacterEllipsis};
+   label.SetBinding(TextBlock.ForegroundProperty,new Binding(nameof(Control.Foreground)){Source=b});
+   b.Content=label;b.Click+=(_,_)=>Navigate(m);
+   AutomationProperties.SetName(b,m);nav.Add(b);menu.Children.Add(b);
   }
+  UpdateNavigation();
   work.Margin=new Thickness(22,16,22,12);work.ClipToBounds=true;work.RowDefinitions.Add(Auto());work.RowDefinitions.Add(Auto());work.RowDefinitions.Add(new());work.RowDefinitions.Add(Auto());At(root,work,1,1);Content=root;
   void Fit(){
    bool narrow=ActualWidth<940;
    var width=new GridLength(narrow?62:186);if(root.ColumnDefinitions[0].Width!=width)root.ColumnDefinitions[0].Width=width;
    for(int j=0;j<nav.Count;j++){
-    nav[j].Content=narrow?Symbols[j]:"   "+Symbols[j]+"     "+Modules[j];
+    if(nav[j].Content is TextBlock label)label.Text=narrow?Symbols[j]:Symbols[j]+"     "+Modules[j];
     nav[j].HorizontalContentAlignment=narrow?HorizontalAlignment.Center:HorizontalAlignment.Left;nav[j].ToolTip=Modules[j];
    }
    header.ColumnDefinitions[0].Width=new GridLength(narrow?122:192);
@@ -133,7 +142,9 @@ internal sealed class MainWindow:Window {
    &&FindAncestor<DataGridCell>(Keyboard.FocusedElement as DependencyObject)?.IsEditing!=true;
  void UpdateNavigation(){
   for(int i=0;i<nav.Count;i++){
-   bool active=Modules[i]==section;nav[i].Background=active?Sea:Deep;
+   bool active=Modules[i]==section;
+   nav[i].Background=SystemParameters.HighContrast?(active?SystemColors.HighlightBrush:SystemColors.WindowBrush):(active?Sea:Deep);
+   nav[i].Foreground=SystemParameters.HighContrast?(active?SystemColors.HighlightTextBrush:SystemColors.WindowTextBrush):Paper;
    nav[i].FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;
   }
  }
@@ -157,6 +168,15 @@ internal sealed class MainWindow:Window {
  }
  internal async Task<string[]> SmokeScreens(){
   var report=new List<string>();
+  foreach(var b in nav){
+   b.ApplyTemplate();
+   if(b.Template.FindName("NavigationChrome",b) is not Border frame || frame.Background is not SolidColorBrush fill
+      || b.Content is not TextBlock label || label.Foreground is not SolidColorBrush ink)
+     throw new InvalidOperationException("Navigationsfarben werden nicht nativ gerendert.");
+   if(!SystemParameters.HighContrast&&Contrast(fill.Color,ink.Color)<4.5)
+     throw new InvalidOperationException("Navigationskontrast ist zu gering.");
+  }
+  report.Add("OK Seitenleiste: explizite Beschriftungen und Kontrast beim Erststart");
   foreach(string target in Modules){
    Navigate(target);await Dispatcher.InvokeAsync(UpdateLayout,DispatcherPriority.ContextIdle);
    if(lastPaintError is not null)throw new InvalidOperationException(target,lastPaintError);
@@ -177,6 +197,11 @@ internal sealed class MainWindow:Window {
   finally{busyEdits--;}
   report.Add("OK Navigation: letzter Wechsel, derselbe Menüpunkt, laufende Speicherung");
   return report.ToArray();
+ }
+ static double Contrast(System.Windows.Media.Color a,System.Windows.Media.Color b){
+  static double Linear(byte v){double s=v/255.0;return s<=.04045?s/12.92:Math.Pow((s+.055)/1.055,2.4);}
+  static double L(System.Windows.Media.Color c)=>.2126*Linear(c.R)+.7152*Linear(c.G)+.0722*Linear(c.B);
+  double x=L(a),y=L(b);return (Math.Max(x,y)+.05)/(Math.Min(x,y)+.05);
  }
  static Image? Artwork(string file,double w,double h) {
   string path=Path.Combine(AppContext.BaseDirectory,"Brand",file);

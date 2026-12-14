@@ -10,6 +10,29 @@ internal static class StudioChrome {
  static Brush BrushAt(string code){var b=(Brush)new BrushConverter().ConvertFromString(code)!;b.Freeze();return b;}
  static Binding Parent(string property)=>new(property){RelativeSource=RelativeSource.TemplatedParent};
  internal static readonly ControlTemplate RoundButton=MakeButton();
+ internal static readonly ControlTemplate NavigationButton=MakeNavigationButton();
+ static ControlTemplate MakeNavigationButton(){
+  var ct=new ControlTemplate(typeof(Button));
+  var border=new FrameworkElementFactory(typeof(Border),"NavigationChrome");
+  border.SetValue(Border.CornerRadiusProperty,new CornerRadius(8));
+  border.SetValue(UIElement.SnapsToDevicePixelsProperty,true);
+  border.SetBinding(Border.BackgroundProperty,Parent("Background"));
+  border.SetBinding(Border.BorderBrushProperty,Parent("BorderBrush"));
+  border.SetValue(Border.BorderThicknessProperty,new Thickness(1));
+  var presenter=new FrameworkElementFactory(typeof(ContentPresenter));
+  presenter.SetBinding(FrameworkElement.HorizontalAlignmentProperty,Parent("HorizontalContentAlignment"));
+  presenter.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+  presenter.SetBinding(FrameworkElement.MarginProperty,Parent("Padding"));
+  presenter.SetBinding(ContentPresenter.ContentProperty,Parent("Content"));
+  border.AppendChild(presenter);ct.VisualTree=border;
+  foreach(var prop in new[]{UIElement.IsMouseOverProperty,UIElement.IsKeyboardFocusedProperty}){
+   var focus=new Trigger{Property=prop,Value=true};
+   focus.Setters.Add(new Setter(Border.BorderBrushProperty,BrushAt("#72ACD7"),"NavigationChrome"));
+   ct.Triggers.Add(focus);
+  }
+  return ct;
+ }
+
  static ControlTemplate MakeButton(){
   var ct=new ControlTemplate(typeof(Button));
   var border=new FrameworkElementFactory(typeof(Border),"Chrome");
