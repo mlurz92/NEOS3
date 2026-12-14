@@ -69,7 +69,7 @@ public sealed class Journal {
             bool boundedPartialResolution = edit.IsResolution && current.Length > Protocol.MaxParents &&
                 edit.Parents.Length == Protocol.MaxParents &&
                 edit.Parents.All(p => Array.BinarySearch(current, p, StringComparer.Ordinal) >= 0);
-            if (!current.SequenceEqual(edit.Parents) && !boundedPartialResolution) throw new JournalConflict();            if (!current.SequenceEqual(edit.Parents)) throw new JournalConflict();
+            if (!current.SequenceEqual(edit.Parents) && !boundedPartialResolution) throw new JournalConflict();
         }
         var result = Insert(c, tx, signed, body);
         if (result.State != Receipt.Applied) throw new InvalidDataException("Lokale Änderung konnte nicht vollständig angewandt werden.");
