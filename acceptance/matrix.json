@@ -156,7 +156,8 @@
     {
       "id": "P29",
       "expected": "Fehlgeschlagene Installation und Migration",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Erzwungener Abbruch beim isolierten SQLite-Altimport lässt keine Teilübernahme. Kein vollständiger Installer-, Update- oder Stromausfall-Nachweis."
     },
     {
       "id": "P30",
@@ -441,7 +442,8 @@
     {
       "id": "S39",
       "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 39",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "SQLite-Altstände 1–3 inventarisiert und fiktiven Bestand kontrolliert initialisiert. Kein CSV/XLSX-Assistent, keine vollständige fachliche Umschalt- oder Wiederherstellungsabnahme."
     },
     {
       "id": "S40",

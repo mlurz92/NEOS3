@@ -4,7 +4,7 @@ on:
     branches: [work/peer-offline-journal]
   pull_request:
     branches: [main]
-    paths: ['PeerJournal/**', 'PeerJournalChecks/**', 'acceptance/**', 'Desktop/**', 'scripts/Check-PeerWindows.ps1', '.github/workflows/neos3-offline-journal.yml']
+    paths: ['PeerJournal/**', 'PeerJournalChecks/**', 'PeerMigrationChecks/**', 'acceptance/**', 'Desktop/**', 'scripts/Check-PeerWindows.ps1', '.github/workflows/neos3-offline-journal.yml']
 permissions:
   contents: read
 jobs:
@@ -29,3 +29,5 @@ jobs:
         if: matrix.os == 'windows-2022'
         shell: pwsh
         run: ./scripts/Check-PeerWindows.ps1
+      - name: Isolierte Migration aus fiktiven SQLite-Beständen prüfen
+        run: dotnet run --project PeerMigrationChecks -c Release

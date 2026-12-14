@@ -34,7 +34,7 @@ public sealed class Journal {
             using var app = Cmd(c, tx, "PRAGMA application_id;");
             long existing = (long)app.ExecuteScalar()!;
             if (existing == 0) {
-                using var inspect = Cmd(c, tx, "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%';");
+                using var inspect = Cmd(c, tx, "SELECT count(*) FROM sqlite_schema WHERE substr(name,1,7) <> 'sqlite_';");
                 if ((long)inspect.ExecuteScalar()! != 0) throw new InvalidDataException("Fremde Datenbank wird nicht übernommen.");
                 using var create = Cmd(c, tx, """
                     PRAGMA application_id=1313882704;
@@ -90,6 +90,51 @@ public sealed class Journal {
         var result = Insert(c, tx, signed, body);
         tx.Commit();
         return result;
+    }
+
+    internal bool ImportGenesis(ECDsa key, Guid manifestId, string manifest, IReadOnlyList<RecordEdit> records) {
+        if(records.Count==0||records.Count>4096||records.Any(r=>r.RecordId==manifestId))
+            throw new InvalidDataException("Ungültige Initialübernahme.");
+        var marker=Protocol.Sign(network,key,[new(manifestId,[],manifest)],ChangePurpose.LegacyBootstrap);
+        var parsedMarker=Protocol.Verify(marker,network,trust);
+        using var c=Open();
+        using var tx=c.BeginTransaction();
+        var stamp=Heads(c,tx,manifestId);
+        if(stamp is [{ Value: not null }] && string.Equals(stamp[0].Value,manifest,StringComparison.Ordinal)) {
+            // A marker can arrive before all other pages. It is not by itself a complete import.
+            if(!ContainsGenesisValues(c,tx,records))
+                throw new InvalidDataException("Initialübernahme ist trotz Manifest nicht vollständig nachweisbar.");
+            tx.Commit();
+            return false;
+        }
+        using(var check=Cmd(c,tx,"SELECT EXISTS(SELECT 1 FROM ops);")){
+            if((long)check.ExecuteScalar()!!=0)
+                throw new InvalidOperationException("Initialübernahme ist nur in ein leeres Journal zulässig.");
+        }
+        foreach(var record in records) {
+            var signed=Protocol.Sign(network,key,[record],ChangePurpose.LegacyBootstrap);
+            var parsed=Protocol.Verify(signed,network,trust);
+            if(Insert(c,tx,signed,parsed).State!=Receipt.Applied)
+                throw new InvalidDataException("Initialübernahme konnte nicht vollständig angewandt werden.");
+        }
+        if(Insert(c,tx,marker,parsedMarker).State!=Receipt.Applied)
+            throw new InvalidDataException("Manifest konnte nicht geschrieben werden.");
+        tx.Commit();
+        return true;
+    }
+
+    private static bool ContainsGenesisValues(SqliteConnection c,SqliteTransaction tx,IReadOnlyList<RecordEdit> records) {
+        var missing=records.ToDictionary(record=>record.RecordId,record=>record.Value);
+        using var m=Cmd(c,tx,"SELECT body FROM ops WHERE state=1;");
+        using var r=m.ExecuteReader();
+        while(missing.Count>0&&r.Read()){
+            var existing=JsonSerializer.Deserialize<ChangeSet>((byte[])r[0])!;
+            if(existing.Purpose!=ChangePurpose.LegacyBootstrap)continue;
+            foreach(var edit in existing.Edits)
+                if(missing.TryGetValue(edit.RecordId,out var value)&&string.Equals(edit.Value,value,StringComparison.Ordinal))
+                    missing.Remove(edit.RecordId);
+        }
+        return missing.Count==0;
     }
 
     public RecordState Inspect(Guid record) {
