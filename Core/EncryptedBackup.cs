@@ -88,7 +88,7 @@ public static class EncryptedBackup {
   if(!Equals(c.ExecuteScalar(),"ok"))throw new InvalidDataException("SQLite-Integritätsprüfung fehlgeschlagen.");
   c.CommandText="PRAGMA foreign_key_check";using(var r=c.ExecuteReader())if(r.Read())throw new InvalidDataException("Wiederherstellung enthält ungültige Verknüpfungen.");
   c.CommandText="PRAGMA user_version";
-  if(Convert.ToInt32(c.ExecuteScalar()) is <1 or >2)throw new InvalidDataException("Unzulässige NEOS-Datenbankversion.");
+  if(Convert.ToInt32(c.ExecuteScalar()) is <1 or >3)throw new InvalidDataException("Unzulässige NEOS-Datenbankversion.");
   c.CommandText="SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('appointments','patients','interventions','materials','audit')";
   if(Convert.ToInt32(c.ExecuteScalar())!=5)throw new InvalidDataException("NEOS-Datenbankstruktur fehlt.");
  }

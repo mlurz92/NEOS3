@@ -25,7 +25,7 @@ internal sealed class RemoteView(LanStore transport):IData {
   return t.Copy();
  }
  public DataTable Overlaps(DateOnly date)=>state.Overlaps?.Copy()??new DataTable();
- public DataTable Research(DateOnly? from,DateOnly? to,string word,string include,string exclude)=>state.Research?.Copy()??throw new InvalidOperationException("Es ist keine Auswertung geladen.");
+ public DataTable Research(DateOnly? from,DateOnly? to,string word,string include,string exclude,StudyFilter? filter=null)=>state.Research?.Copy()??throw new InvalidOperationException("Es ist keine Auswertung geladen.");
  public void Save(string table,long? id,long expected,IReadOnlyDictionary<string,string?> fields)=>transport.Save(table,id,expected,fields);
  public void Delete(string table,long id,long expected)=>transport.Delete(table,id,expected);
  public DataTable Audit()=>transport.Audit();

@@ -13,12 +13,13 @@ public interface IData {
  DataTable Read(string table, DateOnly? from=null, DateOnly? to=null);
  DataTable Audit();
  DataTable Overlaps(DateOnly date);
- DataTable Research(DateOnly? from,DateOnly? to,string word,string include,string exclude);
+ DataTable Research(DateOnly? from,DateOnly? to,string word,string include,string exclude,StudyFilter? filter=null);
  DataTable ExportAggregate();
  int CopyWeek(DateOnly date,string template);
  void Backup(string destination);
 }
-public sealed record Request(string Op, string? Table=null,long? Id=null,long Rev=0,Dictionary<string,string?>? Fields=null,DateOnly? From=null,DateOnly? To=null,string Word="",string Include="",string Exclude="",string Template="",Guid? OperationId=null,ReadKey[]? Views=null);
+public sealed record StudyFilter(int? MinAge=null,int? MaxAge=null,long? Type=null,long? Staff=null,long? Role=null);
+public sealed record Request(string Op, string? Table=null,long? Id=null,long Rev=0,Dictionary<string,string?>? Fields=null,DateOnly? From=null,DateOnly? To=null,string Word="",string Include="",string Exclude="",string Template="",Guid? OperationId=null,ReadKey[]? Views=null,StudyFilter? Study=null);
 public sealed record ReadKey(string Table,DateOnly? From=null,DateOnly? To=null);
 public sealed record ReadView(ReadKey Key,GridWire? Payload,bool MayWrite=false);
 public sealed record GridWire(string[] Columns, object?[][] Rows) {
@@ -88,7 +89,7 @@ public sealed class LanStore: IData,IDisposable {
  public DataTable Read(string table,DateOnly? from=null,DateOnly? to=null)=>Call<GridWire>(new("read",table,From:from,To:to)).Unpack();
  public DataTable Audit()=>Call<GridWire>(new("audit")).Unpack();
  public DataTable Overlaps(DateOnly date)=>Call<GridWire>(new("overlaps",From:date)).Unpack();
- public DataTable Research(DateOnly? from,DateOnly? to,string word,string include,string exclude)=>Call<GridWire>(new("research",From:from,To:to,Word:word,Include:include,Exclude:exclude)).Unpack();
+ public DataTable Research(DateOnly? from,DateOnly? to,string word,string include,string exclude,StudyFilter? filter=null)=>Call<GridWire>(new("research",From:from,To:to,Word:word,Include:include,Exclude:exclude,Study:filter)).Unpack();
  public DataTable ExportAggregate()=>Call<GridWire>(new("export")).Unpack();
  public ReadView[] FetchViews(ReadKey[] keys)=>Call<ReadView[]>(new("views",Views:keys));
  public int CopyWeek(DateOnly date,string template)=>Call<int>(new("copyweek",From:date,Template:template));

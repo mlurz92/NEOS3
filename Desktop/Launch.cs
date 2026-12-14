@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Animation;
 using System.Windows.Data;
 using Microsoft.Win32;
 using Neos;
@@ -32,8 +33,8 @@ internal static class Launch {
 }
 internal sealed class MainWindow:Window {
  readonly IData store; readonly LanStore? lan; readonly RemoteView? cache; int loadSerial; bool loadingRemote; bool lastLoadOkay; readonly Grid work=new(); readonly StackPanel menu=new(); readonly TextBlock feedback=new();
- readonly List<Button> nav=new(); DateOnly day=DateOnly.FromDateTime(DateTime.Today); string section="Übersicht";
- string period="Tag", q="", group="", state=""; bool reloading;
+ readonly List<Button> nav=new(); readonly Dictionary<string,Choice[]> labelCache=new(); readonly Dictionary<string,Dictionary<string,string?>> drafts=new(); int busyEdits; DateOnly day=DateOnly.FromDateTime(DateTime.Today); string section="Übersicht";
+ string period="Tag", q="", state=""; long group,ward,staff,type; bool reloading, advanced;
  static readonly string[] Modules=["Übersicht","Tagesplanung","Monatsplanung","Interventionen","Patienten","Aufklärungen","Wochenplan","Dienstplanung","Aufgaben","Auswertungen","Einstellungen"];
  static readonly string[] Symbols=["▦","▤","▥","✚","◉","✓","▧","◷","☷","▥","⚙"];
  static readonly Brush Ink=Color("#12314E"), Muted=Color("#42627B"), Deep=Color("#09253E"), Sea=Color("#115988"), Milk=Color("#EFF6FC"), Line=Color("#D4E5F4"), Paper=Brushes.White;
@@ -42,6 +43,7 @@ internal sealed class MainWindow:Window {
  static TextBlock Text(string text,double size=14,Brush? color=null,bool bold=false)=>new(){Text=text,FontSize=size,Foreground=color??Ink,FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap};
  static Button Button(string text,Action action,bool primary=false){
   var b=new Button{Content=text,Padding=Pad(12,7),Margin=new Thickness(0,0,6,0),Foreground=primary?Paper:Ink,Background=primary?Sea:Paper,BorderBrush=Line,MinHeight=31,Cursor=Cursors.Hand};
+  if(!SystemParameters.HighContrast)b.Template=StudioChrome.RoundButton;
   b.Click+=(_,_)=>action();return b;
  }
  static Border Box(UIElement child,Thickness? padding=null)=>new(){Child=child,Background=Paper,BorderBrush=Line,BorderThickness=new(1),CornerRadius=new(13),Padding=padding??new Thickness(14),Margin=new(0,0,0,10)};
@@ -50,7 +52,8 @@ internal sealed class MainWindow:Window {
  static DateOnly Monday(DateOnly d)=>d.AddDays(-((int)d.DayOfWeek+6)%7);
  static string Iso(DateOnly d)=>d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
  public MainWindow(IData data){
-  lan=data as LanStore;if(lan is not null)cache=new(lan);store=cache is not null?cache:data;Title="NEOS · Neuroradiologisches Organisations- und Ressourcen-System · TEST";Width=1390;Height=865;MinWidth=860;MinHeight=560;FontFamily=new FontFamily("Segoe UI");FontSize=14;Background=Milk;Foreground=Ink;WindowStartupLocation=WindowStartupLocation.CenterScreen;
+  lan=data as LanStore;if(lan is not null)cache=new(lan);store=cache is not null?cache:data;Title="NEOS · Neuroradiologisches Organisations- und Ressourcen-System · TEST";Width=1390;Height=865;MinWidth=640;MinHeight=490;FontFamily=new FontFamily("Segoe UI");FontSize=14;Background=Milk;Foreground=Ink;WindowStartupLocation=WindowStartupLocation.CenterScreen;
+  UseLayoutRounding=true;SnapsToDevicePixels=true;
   var root=new Grid();root.RowDefinitions.Add(new(){Height=new GridLength(89)});root.RowDefinitions.Add(new());root.ColumnDefinitions.Add(new(){Width=new GridLength(186)});root.ColumnDefinitions.Add(new());
   var header=new Grid{Background=new LinearGradientBrush(System.Windows.Media.Color.FromRgb(241,249,255),System.Windows.Media.Color.FromRgb(12,70,113),0)};
   header.ColumnDefinitions.Add(new(){Width=new GridLength(192)});header.ColumnDefinitions.Add(new());header.ColumnDefinitions.Add(new(){Width=new GridLength(220)});
@@ -62,19 +65,41 @@ internal sealed class MainWindow:Window {
   var who=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new(8,0,8,0)};
   who.Children.Add(Text(DateTime.Today.ToString("ddd, dd.MM.yyyy",CultureInfo.GetCultureInfo("de-DE")),13,Paper,true));who.Children.Add(Text(lan is not null?"KLINIKNETZ-TEST · FIKTIVE DATEN":"EINZELPLATZ · FIKTIVE DATEN",11,Paper,true));At(header,who,0,2);
   At(root,header);Grid.SetColumnSpan(header,2);
-  var rail=new DockPanel{Background=Deep,LastChildFill=true};
+  var rail=new DockPanel{Background=new LinearGradientBrush(System.Windows.Media.Color.FromRgb(10,37,62),System.Windows.Media.Color.FromRgb(12,56,85),90),LastChildFill=true};
   if(Artwork("sidebar.png",136,136) is Image side){side.Opacity=.55;side.Margin=new(12);DockPanel.SetDock(side,Dock.Bottom);rail.Children.Add(side);}
   menu.Margin=new(9,12,9,10);rail.Children.Add(new ScrollViewer{Content=menu,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});At(root,rail,1,0);
   for(int i=0;i<Modules.Length;i++){
-   string m=Modules[i];var b=Button("   "+Symbols[i]+"     "+m,()=>{section=m;q=group=state="";period="Tag";Render();});
+   string m=Modules[i];var b=Button("   "+Symbols[i]+"     "+m,()=>{section=m;q=state="";group=ward=staff=type=0;period="Tag";Render();});
    AutomationProperties.SetName(b,m);b.HorizontalContentAlignment=HorizontalAlignment.Left;b.Foreground=Paper;b.Background=Deep;b.BorderThickness=new(0);b.Padding=Pad(2,8);b.Margin=new(0,0,0,4);nav.Add(b);menu.Children.Add(b);
   }
   work.Margin=new Thickness(22,16,22,12);work.RowDefinitions.Add(Auto());work.RowDefinitions.Add(Auto());work.RowDefinitions.Add(new());work.RowDefinitions.Add(Auto());At(root,work,1,1);Content=root;
-  KeyDown+=(_,e)=>{if(e.Key==Key.F5){Render();e.Handled=true;}};Render();
+  void Fit(){
+   bool narrow=ActualWidth<940;
+   var width=new GridLength(narrow?62:186);if(root.ColumnDefinitions[0].Width!=width)root.ColumnDefinitions[0].Width=width;
+   for(int j=0;j<nav.Count;j++){
+    nav[j].Content=narrow?Symbols[j]:"   "+Symbols[j]+"     "+Modules[j];
+    nav[j].HorizontalContentAlignment=narrow?HorizontalAlignment.Center:HorizontalAlignment.Left;nav[j].ToolTip=Modules[j];
+   }
+   header.ColumnDefinitions[0].Width=new GridLength(narrow?122:192);
+   header.ColumnDefinitions[2].Width=new GridLength(narrow?155:220);
+   if(header.Children.OfType<Image>().FirstOrDefault() is Image logoFit)logoFit.MaxWidth=narrow?106:144;
+  }
+  SizeChanged+=(_,_)=>Fit();Loaded+=(_,_)=>Fit();
+  Closing+=(_,e)=>{
+   if(busyEdits>0){e.Cancel=true;feedback.Text="Eine Änderung wartet noch auf Speicherbestätigung.";return;}
+   if(drafts.Count>0&&MessageBox.Show("Nicht vollständig eingegebene Tabellenzeilen verwerfen?","NEOS",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)e.Cancel=true;
+  };
+  KeyDown+=(_,e)=>{if(e.Key==Key.F5){
+   e.Handled=true;
+   if(busyEdits>0||FindAncestor<DataGridCell>(e.OriginalSource as DependencyObject)?.IsEditing==true){
+    feedback.Text="Vor der Aktualisierung Eingabe mit Enter abschließen oder mit Esc verwerfen.";return;
+   }
+   Render();
+  }};Render();
   if(lan is LanStore remote){
    var polling=new DispatcherTimer{Interval=TimeSpan.FromSeconds(8)};bool checking=false;long? seen=null;
    polling.Tick+=async (_,_)=>{
-    if(checking || !IsActive || Keyboard.FocusedElement is TextBox or ComboBox or DatePicker)return;
+    if(checking || busyEdits>0 || !IsActive || Keyboard.FocusedElement is TextBox or ComboBox or DatePicker)return;
     checking=true;
     try{long version=await Task.Run(remote.Version);if(!lastLoadOkay||!seen.HasValue||version!=seen.Value){seen=version;Render();}}
     catch(Exception){feedback.Text="Testserver nicht erreichbar · keine automatische Aktualisierung.";}
@@ -86,7 +111,11 @@ internal sealed class MainWindow:Window {
  static Image? Artwork(string file,double w,double h) {
   string path=Path.Combine(AppContext.BaseDirectory,"Brand",file);
   if(!File.Exists(path))return null;
-  try{return new Image{Source=new BitmapImage(new Uri(path)),Width=w,Height=h,Stretch=Stretch.Uniform,IsHitTestVisible=false};}catch{return null;}
+  try{
+   var img=new BitmapImage();
+   img.BeginInit();img.CacheOption=BitmapCacheOption.OnLoad;img.UriSource=new Uri(path);img.DecodePixelWidth=(int)Math.Ceiling(w*2);img.EndInit();img.Freeze();
+   return new Image{Source=img,Width=w,Height=h,Stretch=Stretch.Uniform,IsHitTestVisible=false};
+  }catch{return null;}
  }
  void Render(){
   if(lan is null){Paint();return;}
@@ -121,7 +150,9 @@ internal sealed class MainWindow:Window {
   HashSet<ReadKey> keys=[];
   void Add(string table,DateOnly? a=null,DateOnly? b=null, bool related=true){
    keys.Add(new(table,a,b));
-   if(related)foreach(var e in Model.Get(table).Fields.Where(f=>f.Kind==Kind.Link))keys.Add(new(e.Extra));
+   if(related)foreach(var e in Model.Get(table).Fields.Where(f=>f.Kind==Kind.Link)){
+    keys.Add(new(e.Extra));if(e.Extra=="cases")keys.Add(new("patients"));
+   }
   }
   switch(section){
    case "Übersicht": Add("appointments",day,day);Add("consents",day,day);Add("patients");break;
@@ -136,35 +167,54 @@ internal sealed class MainWindow:Window {
    case "Auswertungen": Add("queries");break;
    case "Einstellungen": foreach(var t in new[]{"areas","wards","staff","types","roles","makers","device_categories","devices","templates"})Add(t);break;
   }
+  if(section is "Übersicht" or "Tagesplanung" or "Monatsplanung")Add("wards");
   return (keys.ToArray(),section=="Übersicht"?day:null,section=="Auswertungen");
  }
  void Paint(){
   if(reloading)return;reloading=true;
   try{
    foreach(var (b,i) in nav.Select((b,i)=>(b,i))){bool active=Modules[i]==section;b.Background=active?Sea:Deep;b.FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;}
-   work.Children.Clear();var top=new StackPanel{Margin=new(0,0,0,11)};
+   labelCache.Clear();work.Children.Clear();var top=new StackPanel{Margin=new(0,0,0,11)};
    top.Children.Add(Text("NEOS    /    KLINIKORGANISATION",11,Sea,true));top.Children.Add(Text(section,33,Ink,true));At(work,top);
    bool dated=section is "Übersicht" or "Tagesplanung" or "Monatsplanung" or "Wochenplan" or "Dienstplanung" or "Aufklärungen";
    var tb=new WrapPanel{Margin=new(0,0,0,5)};
    if(dated){
-    int step=section=="Wochenplan"?7:1;
-    void Advance(int dir){day=section=="Monatsplanung"?day.AddMonths(dir):day.AddDays(step*dir);Render();}
+    string motion=section=="Monatsplanung"?"Monat":section is "Wochenplan" or "Dienstplanung"?"Woche":section=="Tagesplanung"?period:"Tag";
+    void Advance(int dir){day=PlanningCalendar.Move(day,motion,dir);Render();}
     tb.Children.Add(Button("‹",()=>Advance(-1)));tb.Children.Add(Button("Heute",()=>{day=DateOnly.FromDateTime(DateTime.Today);Render();}));tb.Children.Add(Button("›",()=>Advance(1)));
     var dp=new DatePicker{SelectedDate=day.ToDateTime(TimeOnly.MinValue),Width=130,Margin=new(0,0,12,0)};
     dp.SelectedDateChanged+=(_,_)=>{if(dp.SelectedDate is DateTime d){day=DateOnly.FromDateTime(d);Render();}};AutomationProperties.SetName(dp,"Planungsdatum");tb.Children.Add(dp);
    }
    if(section=="Tagesplanung")foreach(var p in new[]{"Tag","Woche","Monat"})tb.Children.Add(Button(p,()=>{period=p;Render();},period==p));
-   if(section is "Übersicht" or "Tagesplanung" or "Monatsplanung"){
-    var box=new TextBox{Width=154,Text=q,VerticalContentAlignment=VerticalAlignment.Center,Margin=new(0,0,4,0)};
-    AutomationProperties.SetName(box,"Patient oder Fallnummer");tb.Children.Add(box);
-    var g=new ComboBox{Width=128,Margin=new(0,0,4,0),ItemsSource=new[]{""}.Concat(store.Read("areas").Rows.Cast<DataRow>().Select(x=>x["name"].ToString()!)).ToArray(),SelectedValue=group};
-    AutomationProperties.SetName(g,"Arbeitsbereich");tb.Children.Add(g);
-    var st=new ComboBox{Width=108,Margin=new(0,0,4,0),ItemsSource=new[]{"","Geplant","Bestätigt","Laufend","Abgeschlossen","Abgesagt"},SelectedValue=state};
-    AutomationProperties.SetName(st,"Status");tb.Children.Add(st);
-    void Apply(){q=box.Text;group=g.SelectedValue?.ToString()??"";state=st.SelectedValue?.ToString()??"";Render();}
-    box.KeyDown+=(_,e)=>{if(e.Key==Key.Enter)Apply();};tb.Children.Add(Button("Filtern",Apply));tb.Children.Add(Button("Zurücksetzen",()=>{q=group=state="";Render();}));
+   var planner=section is "Übersicht" or "Tagesplanung" or "Monatsplanung";
+   var toolStack=new StackPanel();
+   toolStack.Children.Add(tb);
+   if(planner){
+    var search=new TextBox{Width=195,Text=q,VerticalContentAlignment=VerticalAlignment.Center,Padding=Pad(8,4),Margin=new(12,0,6,0),MinHeight=33};
+    AutomationProperties.SetName(search,"Suche nach Patientenname oder Fallnummer");search.ToolTip="Patient oder Fallnummer · Enter sucht";tb.Children.Add(search);
+    var all=new WrapPanel{Margin=new(0,8,0,0)};
+    ComboBox Combo(string table,string title,long sel){
+     var values=new[]{new Choice(0,"Alle")}.Concat(store.Read(table).Rows.Cast<DataRow>().Select(x=>new Choice(Convert.ToInt64(x["id"]),x["name"].ToString()!))).ToArray();
+     var c=new ComboBox{Width=145,Margin=new(0,3,14,3),ItemsSource=values,DisplayMemberPath="Label",SelectedValuePath="Key",SelectedValue=sel};
+     AutomationProperties.SetName(c,title);var cell=new StackPanel();cell.Children.Add(Text(title,11,Muted,true));cell.Children.Add(c);all.Children.Add(cell);return c;
+    }
+    var ga=Combo("areas","Arbeitsbereich",group);var wa=Combo("wards","Station",ward);
+    var sa=Combo("staff","Personal",staff);var ta=Combo("types","Untersuchung / Intervention",type);
+    var st=new ComboBox{Width=126,Margin=new(0,3,8,3),ItemsSource=new[]{"Alle","Geplant","Bestätigt","Laufend","Abgeschlossen","Abgesagt"},SelectedValue=state==""?"Alle":state};
+    var sl=new StackPanel();sl.Children.Add(Text("Status",11,Muted,true));sl.Children.Add(st);all.Children.Add(sl);AutomationProperties.SetName(st,"Status");
+    void Apply(){
+     q=search.Text;group=(long?)ga.SelectedValue??0;ward=(long?)wa.SelectedValue??0;staff=(long?)sa.SelectedValue??0;type=(long?)ta.SelectedValue??0;
+     state=st.SelectedValue?.ToString()??"";if(state=="Alle")state="";Render();
+    }
+    search.KeyDown+=(_,e)=>{if(e.Key==Key.Enter){e.Handled=true;Apply();}};
+    var count=new[]{group,ward,staff,type}.Count(x=>x!=0)+(state!=""?1:0);
+    tb.Children.Add(Button("Suchen",Apply));
+    var filter=Button(count>0?$"Filter · {count}":"Filter",()=>{advanced=!advanced;all.Visibility=advanced?Visibility.Visible:Visibility.Collapsed;});
+    AutomationProperties.SetHelpText(filter,"Erweiterte Planungsfilter anzeigen oder ausblenden");tb.Children.Add(filter);
+    all.Children.Add(Button("Anwenden",Apply,true));all.Children.Add(Button("Zurücksetzen",()=>{q=state="";group=ward=type=staff=0;Render();}));
+    all.Visibility=advanced?Visibility.Visible:Visibility.Collapsed;toolStack.Children.Add(all);
    }
-   if(tb.Children.Count>0)At(work,Box(tb,Pad(9,6)),1);
+   if(tb.Children.Count>0)At(work,Box(toolStack,Pad(10,8)),1);
    UIElement view=section switch {
     "Übersicht"=>Overview(),
     "Tagesplanung"=>Planning(),
@@ -180,6 +230,7 @@ internal sealed class MainWindow:Window {
     _=>new Border()
    };
    At(work,view,2);
+   if(SystemParameters.ClientAreaAnimation&&view is FrameworkElement f)f.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(.91,1,TimeSpan.FromMilliseconds(135)){FillBehavior=FillBehavior.Stop});
    feedback.Margin=new(0,8,0,0);feedback.Foreground=Muted;feedback.FontSize=12;
    feedback.Text=lan is not null?"Kliniknetz-Test  ·  Fiktive Daten  ·  F5 aktualisiert":"Lokaler Testbetrieb   ·   F5 aktualisiert   ·   Keine Verbindung zu Servern";
    At(work,feedback,3);
@@ -191,22 +242,15 @@ internal sealed class MainWindow:Window {
  }
  (DateOnly,DateOnly) Range()=>period switch{"Woche"=>(Monday(day),Monday(day).AddDays(6)),"Monat"=>(new(day.Year,day.Month,1),new(day.Year,day.Month,DateTime.DaysInMonth(day.Year,day.Month))),_=>(day,day)};
  UIElement Planning(){var (l,r)=Range();return Records("appointments",l,r,FilterAppointments(l,r));}
- DataTable FilterAppointments(DateOnly start,DateOnly end) {
-  var t=store.Read("appointments",start,end);var areas=store.Read("areas").Rows.Cast<DataRow>().ToDictionary(x=>(long)x["id"],x=>x["name"].ToString());
-  var cr=store.Read("cases").Rows.Cast<DataRow>().ToDictionary(x=>(long)x["id"]);var pt=store.Read("patients").Rows.Cast<DataRow>().ToDictionary(x=>(long)x["id"]);
-  var result=t.Clone();
-  foreach(DataRow r in t.Rows){
-   var c=cr[(long)r["case_id"]];var p=pt[(long)c["patient_id"]];
-   if((group==""||group==areas[(long)r["area_id"]])&&(state==""||Equals(state,r["status"]))&&(q.Trim()==""||(c["number"]+" "+p["name"]+" "+p["code"]).Contains(q.Trim(),StringComparison.CurrentCultureIgnoreCase)))result.ImportRow(r);
-  }return result;
- }
+ DataTable FilterAppointments(DateOnly start,DateOnly end)=>
+   PlanningCalendar.Filter(store.Read("appointments",start,end),store.Read("cases"),store.Read("patients"),new(q,group,state,ward,staff,type));
  UIElement Overview(){
   var stack=new StackPanel();
   var data=FilterAppointments(day,day);
   var warning=store.Overlaps(day).Rows.Count;stack.Children.Add(Box(Text(warning==0?"Keine zeitlichen Überschneidungen erkannt.":$"{warning} zeitliche Überschneidung(en) bei Personal oder Arbeitsbereich.",13,warning==0?Muted:Color("#9C3426"))));
   var panels=new System.Windows.Controls.Primitives.UniformGrid{Columns=2};
   foreach(DataRow a in store.Read("areas").Rows){
-   if(group!=""&&!Equals(group,a["name"]))continue;
+   if(group!=0&&group!=Convert.ToInt64(a["id"]))continue;
    var table=data.Clone();foreach(DataRow r in data.Rows)if(Equals(r["area_id"],a["id"]))table.ImportRow(r);
    var p=new DockPanel();var h=Text(a["name"].ToString()!,17,Sea,true);h.Margin=new(0,0,0,8);DockPanel.SetDock(h,Dock.Top);p.Children.Add(h);
    p.Children.Add(Records("appointments",day,day,table,compact:true,defaults:new(){{"area_id",a["id"].ToString()}}));
@@ -218,17 +262,36 @@ internal sealed class MainWindow:Window {
  UIElement Month(){
   var start=new DateOnly(day.Year,day.Month,1);var last=start.AddMonths(1).AddDays(-1);
   var data=FilterAppointments(start,last).Rows.Cast<DataRow>().ToLookup(r=>Convert.ToString(r["day"]));
+  var area=store.Read("areas").Rows.Cast<DataRow>().ToDictionary(x=>Convert.ToInt64(x["id"]),x=>x["name"].ToString());
+  var person=store.Read("staff").Rows.Cast<DataRow>().ToDictionary(x=>Convert.ToInt64(x["id"]),x=>x["name"].ToString());
+  bool write=cache is null||cache.MayWrite("appointments");
+  var sheet=Model.Get("appointments");
   var g=new Grid();for(int i=0;i<7;i++)g.ColumnDefinitions.Add(new());
-  g.RowDefinitions.Add(Auto());for(int i=0;i<6;i++)g.RowDefinitions.Add(new());
+  g.RowDefinitions.Add(Auto());for(int i=0;i<6;i++)g.RowDefinitions.Add(new(){MinHeight=101});
   string[] names=["Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag","Sonntag"];
   for(int i=0;i<7;i++)At(g,new Border{Child=Text(names[i],12,Sea,true),Padding=new(7)},0,i);
   for(int i=0;i<42;i++){
    var x=Monday(start).AddDays(i);var items=data[Iso(x)].ToArray();var p=new StackPanel();
-   p.Children.Add(Text(x.ToString("dd.MM."),14,x.Month==day.Month?Ink:Muted,true));
-   foreach(var r in items.Take(3))p.Children.Add(Text(r["start"]+" · "+r["status"],11,Sea));
-   if(items.Length>3)p.Children.Add(Text($"+ {items.Length-3} weitere",11,Muted));
-   var b=new Button{Content=p,HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Top,Padding=new(6),Margin=new(2),BorderBrush=Line,Background=x==day?Color("#D9EAFA"):x.Month==day.Month?Paper:Milk};
-   AutomationProperties.SetName(b,$"{x:dd.MM.yyyy}, {items.Length} Termine");b.Click+=(_,_)=>{day=x;section="Tagesplanung";period="Tag";Render();};At(g,b,1+i/7,i%7);
+   void OpenDay(){day=x;section="Tagesplanung";period="Tag";Render();}
+   var date=Button(x.ToString("dd.MM.")+"  ·  "+items.Length,OpenDay,x==day);date.Margin=new(0,0,0,4);date.Padding=Pad(5,2);
+   AutomationProperties.SetName(date,$"{x:dd.MM.yyyy}, {items.Length} geplante Termine");p.Children.Add(date);
+   if(PlanningCalendar.HolidayLeipzig(x) is string holiday)p.Children.Add(Text(holiday,11,Color("#853848"),true));
+   foreach(var r in items.Take(3)){
+    string areaName=area.GetValueOrDefault(Convert.ToInt64(r["area_id"]))??"";
+    string staffName=r.IsNull("staff_id")?"":person.GetValueOrDefault(Convert.ToInt64(r["staff_id"]))??"";
+    var a=Button(r["start"]+" · "+areaName,()=>{if(write){if(Edit(sheet,r,null,x))Render();}else OpenDay();});
+    a.Margin=new(0,1,0,1);a.Padding=Pad(4,2);a.HorizontalContentAlignment=HorizontalAlignment.Left;a.MinHeight=20;a.FontSize=11;
+    a.Background=Equals(r["status"],"Laufend")?Color("#FBE8C7"):Equals(r["status"],"Abgesagt")?Color("#FCE2E4"):Color("#E8F4FC");
+    a.ToolTip=r["start"]+" · "+areaName+" · "+r["status"]+(staffName==""?"":" · "+staffName);
+    AutomationProperties.SetName(a,a.ToolTip.ToString());p.Children.Add(a);
+   }
+   if(items.Length>3)p.Children.Add(Button("+ "+(items.Length-3)+" weitere",OpenDay));
+   var tile=new Border{Child=p,Padding=Pad(5,4),Margin=new(2),BorderBrush=Line,BorderThickness=new(1),CornerRadius=new(8),Background=x.Month!=day.Month?Milk:x.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday?Color("#EAF3FA"):Paper};
+   if(write){
+    var menu=new ContextMenu();var n=new MenuItem{Header="Neuer Termin an diesem Tag"};
+    n.Click+=(_,_)=>{if(Edit(sheet,null,null,x))Render();};menu.Items.Add(n);tile.ContextMenu=menu;
+   }
+   At(g,tile,1+i/7,i%7);
   }
   return new ScrollViewer{Content=g,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalContentAlignment=VerticalAlignment.Stretch};
  }
@@ -258,44 +321,174 @@ internal sealed class MainWindow:Window {
  }
  UIElement Records(string name,DateOnly? from=null,DateOnly? to=null,DataTable? table=null,bool compact=false,Dictionary<string,string?>? defaults=null,Action? refresh=null){
   if(cache?.Denied(name,from,to)==true)return Box(Text("Diese Ansicht ist für das aktuelle Testkonto nicht freigegeben.",13,Muted));
-  var s=Model.Get(name);table??=store.Read(name,from,to);var g=MakeGrid(table,s,compact);var panel=new DockPanel();
-  if(cache is not null&&!cache.MayWrite(name)){panel.Children.Add(g);return panel;}
-  var controls=new WrapPanel{Margin=new(0,0,0,9)};DockPanel.SetDock(controls,Dock.Top);
-  void Refresh(){if(refresh is not null)refresh();else Render();}
-  void EditSelected(){if(g.SelectedItem is DataRowView r){if(Edit(s,r.Row,defaults))Refresh();}else feedback.Text="Bitte zuerst einen Eintrag markieren.";}
-  controls.Children.Add(Button("+ Neu",()=>{if(Edit(s,null,defaults,from))Refresh();},true));
-  controls.Children.Add(Button("Bearbeiten",EditSelected));
-  if(!compact){
-   var delete=Button("Löschen",()=>{});
-   delete.Click+=async (_,_)=>{
-    if(g.SelectedItem is not DataRowView r)return;
-    if(MessageBox.Show("Markierten Testdatensatz löschen?","NEOS",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-    long id=(long)r["id"], rev=(long)r["rev"];
-    delete.IsEnabled=false;
-    try{await Task.Run(()=>store.Delete(name,id,rev));Refresh();}catch(Exception e){feedback.Text=e.Message;}
-    finally{delete.IsEnabled=true;}
-   };
-   controls.Children.Add(delete);
-   if(name=="appointments")controls.Children.Add(Button("Kopieren",()=>{if(g.SelectedItem is DataRowView r&&Edit(s,r.Row,defaults,from,copy:true))Refresh();}));
+  var sheet=Model.Get(name);table??=store.Read(name,from,to);
+  bool write=cache is null||cache.MayWrite(name);
+  if(!write)return MakeGrid(table,sheet,compact);
+  var shown=new DataTable();foreach(DataColumn col in table.Columns)shown.Columns.Add(col.ColumnName,typeof(object));
+  foreach(DataRow row in table.Rows)shown.Rows.Add(row.ItemArray);
+  string draftKey=string.Join("|",name,from?.ToString("O"),to?.ToString("O"),defaults?.GetValueOrDefault("area_id"));
+  DataRow? draft=null;
+  var panel=new DockPanel();var controls=new WrapPanel{Margin=new(0,0,0,8)};DockPanel.SetDock(controls,Dock.Top);
+  var grid=MakeGrid(shown,sheet,compact,true);
+  bool pending=false;
+  void Refresh(){if(!grid.IsLoaded)return;if(cache is not null||refresh is null)Render();else {labelCache.Clear();refresh();}}
+  DataRowView? Current()=>grid.CurrentItem as DataRowView??grid.SelectedItem as DataRowView;
+  void InsertDraft(Dictionary<string,string?> values,bool focus) {
+   if(draft is null){draft=shown.NewRow();draft["id"]=0L;draft["rev"]=0L;shown.Rows.Add(draft);}
+   foreach(var f in sheet.Fields)if(shown.Columns.Contains(f.Key))
+    draft[f.Key]=f.Kind==Kind.Link&&long.TryParse(values.GetValueOrDefault(f.Key),out var n)?(object)n:(object?)values.GetValueOrDefault(f.Key)??DBNull.Value;
+   drafts[draftKey]=new(values);
+   if(!focus)return;
+   var item=shown.DefaultView.Cast<DataRowView>().FirstOrDefault(v=>ReferenceEquals(v.Row,draft));
+   if(item is not null){
+    var fieldKey=sheet.Fields.FirstOrDefault(f=>!f.Optional&&string.IsNullOrWhiteSpace(values.GetValueOrDefault(f.Key)))?.Key;
+    grid.SelectedItem=item;grid.ScrollIntoView(item);
+    grid.CurrentCell=new DataGridCellInfo(item,grid.Columns.OfType<FieldColumn>().FirstOrDefault(c=>c.Field.Key==fieldKey)??grid.Columns[0]);
+    grid.Focus();grid.BeginEdit();
+   }
+   feedback.Text="Neue Zeile · Pflichtfelder vervollständigen. Sie wird erst nach Bestätigung gespeichert.";
   }
-  g.MouseDoubleClick+=(_,e)=>{if(e.OriginalSource is DependencyObject v&&System.Windows.Controls.ItemsControl.ContainerFromElement(g,v) is DataGridRow)EditSelected();};
-  g.KeyDown+=(_,e)=>{if(e.Key==Key.F2){EditSelected();e.Handled=true;}};
-  panel.Children.Add(controls);panel.Children.Add(g);return panel;
+  void StartDraft(bool copy){
+   if(pending)return;
+   if(drafts.TryGetValue(draftKey,out var existing)){InsertDraft(existing,true);return;}
+   var fromRow=Current();if(copy&&(fromRow is null||Convert.ToInt64(fromRow["id"])<=0))return;
+   var values=copy?GridDraft.Values(sheet,fromRow!.Row):new Dictionary<string,string?>(defaults??new());
+   if(copy&&name=="appointments"){values["day"]=null;values["start"]=null;}
+   if(!copy)foreach(var f in sheet.Fields){
+    if(values.ContainsKey(f.Key))continue;
+    if(f.Kind==Kind.Date&&f.Key!="dob"&&!f.Optional)values[f.Key]=Iso(f.Key=="monday"?Monday(day):from??day);
+    if(f.Kind==Kind.Choice)values[f.Key]=f.Extra.Split('|')[0];
+    if(f.Key=="minutes")values[f.Key]="30";if(f.Key=="quantity")values[f.Key]="1";
+   }
+   InsertDraft(values,true);
+  }
+  if(drafts.TryGetValue(draftKey,out var draftSeed))InsertDraft(draftSeed,false);
+  void Details(){if(!pending&&Current() is DataRowView r&&Convert.ToInt64(r["id"])>0){if(Edit(sheet,r.Row,defaults))Refresh();}}
+  async Task DeleteSelection(){
+   if(pending||Current() is not DataRowView r)return;
+   long id=Convert.ToInt64(r["id"]);long rev=Convert.ToInt64(r["rev"]);
+   if(id==0){drafts.Remove(draftKey);if(draft is not null)shown.Rows.Remove(draft);draft=null;feedback.Text="Ungespeicherte Zeile verworfen.";return;}
+   if(MessageBox.Show("Markierten Testdatensatz löschen?","NEOS",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+   pending=true;busyEdits++;grid.IsEnabled=false;
+   try{await Task.Run(()=>store.Delete(name,id,rev));Refresh();feedback.Text="Datensatz gelöscht.";}
+   catch(Exception e){feedback.Text=e.Message;}
+   finally{grid.IsEnabled=true;busyEdits--;pending=false;}
+  }
+  controls.Children.Add(Button("+ Zeile",()=>StartDraft(false),true));
+  controls.Children.Add(Button(compact?"Details":"Details …",Details));
+  if(!compact&&name=="appointments")controls.Children.Add(Button("Termin kopieren",()=>StartDraft(true)));
+  if(!compact){var del=Button("Löschen",()=>{});del.Click+=async(_,_)=>await DeleteSelection();controls.Children.Add(del);}
+  if(!compact)controls.Children.Add(Text("Zelle anklicken  ·  Enter / Tab speichert  ·  Esc verwirft",12,Muted));
+  var menu=new ContextMenu();
+  void Option(string label,Action action){var i=new MenuItem{Header=label};i.Click+=(_,_)=>action();menu.Items.Add(i);}
+  Option("Neue Zeile",()=>StartDraft(false));Option("Details öffnen",Details);if(name=="appointments")Option("Termin kopieren",()=>StartDraft(true));
+  var cmCopy=new MenuItem{Header="Markierte Zellen kopieren",Command=ApplicationCommands.Copy,CommandTarget=grid};menu.Items.Add(cmCopy);
+  var cmDelete=new MenuItem{Header="Zeile löschen / Entwurf verwerfen"};cmDelete.Click+=async (_,_)=>await DeleteSelection();menu.Items.Add(cmDelete);grid.ContextMenu=menu;
+  grid.PreviewMouseLeftButtonDown+=(_,e)=>{
+   if(pending||(Keyboard.Modifiers&(ModifierKeys.Control|ModifierKeys.Shift))!=0)return;
+   var cell=FindAncestor<DataGridCell>(e.OriginalSource as DependencyObject);
+   if(cell is null||cell.IsEditing||cell.IsReadOnly)return;
+   Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>{if(cell.IsKeyboardFocusWithin&&grid.IsLoaded&&!pending)grid.BeginEdit();}));
+  };
+  grid.PreparingCellForEdit+=(_,e)=>Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>{
+   if(ParentOrChild<TextBox>(e.EditingElement) is TextBox text){text.Focus();text.SelectAll();}
+   else ParentOrChild<ComboBox>(e.EditingElement)?.Focus();
+  }));
+  grid.CellEditEnding+=(_,e)=>{
+   if(pending||e.EditAction!=DataGridEditAction.Commit||e.Column is not FieldColumn c||e.Row.Item is not DataRowView r)return;
+   var f=c.Field;
+   string? val=c.Combo?Convert.ToString(ParentOrChild<ComboBox>(e.EditingElement)?.SelectedValue,CultureInfo.InvariantCulture):ParentOrChild<TextBox>(e.EditingElement)?.Text;
+   if(c.Combo&&ParentOrChild<ComboBox>(e.EditingElement) is null||!c.Combo&&ParentOrChild<TextBox>(e.EditingElement) is null)return;
+   if(f.Kind==Kind.Link&&val=="0")val=null;
+   bool isNew=Convert.ToInt64(r["id"])==0;
+   GridChange? change=GridDraft.Capture(sheet,r.Row,f.Key,val);
+   pending=true;busyEdits++;
+   Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(async ()=>{
+    try{
+     if(isNew){
+      var v=GridDraft.Values(sheet,r.Row);v[f.Key]=val;
+      InsertDraft(v,false);
+     }
+     if(change is null){if(isNew)feedback.Text="Entwurf · Pflichtfelder noch nicht vollständig.";return;}
+     grid.IsEnabled=false;
+     feedback.Text="Änderung wird gespeichert …";
+     await Task.Run(()=>store.Save(name,change.Id,change.Revision,change.Values));
+     if(isNew){drafts.Remove(draftKey);draft=null;}
+     Refresh();feedback.Text="Änderung bestätigt.";
+    }catch(Exception error){
+     feedback.Text=error is Conflict?"Konflikt: Eine andere Änderung ist neuer. F5 lädt den aktuellen Stand.":"Nicht gespeichert · "+error.Message;
+    }finally{grid.IsEnabled=true;pending=false;busyEdits--;}
+   }));
+  };
+  grid.BeginningEdit+=(_,e)=>{if(pending)e.Cancel=true;};
+  panel.Children.Add(controls);panel.Children.Add(grid);return panel;
+ }
+ static T? FindAncestor<T>(DependencyObject? v) where T:DependencyObject{
+  for(var o=v;o is not null;){
+   if(o is T t)return t;
+   o=o is Visual or System.Windows.Media.Media3D.Visual3D?VisualTreeHelper.GetParent(o):LogicalTreeHelper.GetParent(o);
+  }return null;
+ }
+ static T? ParentOrChild<T>(DependencyObject? o) where T:DependencyObject{
+  if(o is T t)return t;if(o is not Visual)return null;
+  for(int j=0;j<VisualTreeHelper.GetChildrenCount(o);j++)if(ParentOrChild<T>(VisualTreeHelper.GetChild(o,j)) is T found)return found;
+  return null;
  }
  sealed record Choice(long Key,string Label);
- DataGrid MakeGrid(DataTable dt,Sheet? sheet=null,bool compact=false){
-  var grid=new DataGrid{ItemsSource=dt.DefaultView,AutoGenerateColumns=sheet is null,IsReadOnly=true,SelectionMode=DataGridSelectionMode.Single,AlternatingRowBackground=Color("#F2F7FC"),RowBackground=Paper,Background=Paper,BorderBrush=Line,BorderThickness=new(1),HeadersVisibility=DataGridHeadersVisibility.Column,GridLinesVisibility=DataGridGridLinesVisibility.Horizontal,HorizontalGridLinesBrush=Line,RowHeight=compact?27:33,CanUserAddRows=false,EnableColumnVirtualization=true,EnableRowVirtualization=true};
+ sealed class FieldColumn(Field f,bool combo):DataGridTemplateColumn {
+  public Field Field{get;}=f;
+  public bool Combo{get;}=combo;
+ }
+ Choice[] Choices(Field f){
+  if(f.Kind!=Kind.Link)return [];
+  if(labelCache.TryGetValue(f.Extra,out var cached))return cached;
+  var p=f.Extra=="cases"?store.Read("patients").Rows.Cast<DataRow>().ToDictionary(r=>Convert.ToInt64(r["id"]),r=>r["name"].ToString()):null;
+  var result=store.Read(f.Extra).Rows.Cast<DataRow>().Select(r=>new Choice(Convert.ToInt64(r["id"]),
+    Store.Describe(f.Extra,r)+(p is not null&&p.TryGetValue(Convert.ToInt64(r["patient_id"]),out var n)?" · "+n:""))).ToArray();
+  labelCache[f.Extra]=result;return result;
+ }
+ static DataTemplate CellTemplateFor(FrameworkElementFactory factory)=>new(){VisualTree=factory};
+ DataGrid MakeGrid(DataTable dt,Sheet? sheet=null,bool compact=false,bool editable=false){
+  var grid=new DataGrid{ItemsSource=dt.DefaultView,AutoGenerateColumns=sheet is null,IsReadOnly=!editable,SelectionMode=DataGridSelectionMode.Extended,SelectionUnit=DataGridSelectionUnit.CellOrRowHeader,ClipboardCopyMode=DataGridClipboardCopyMode.ExcludeHeader,AlternatingRowBackground=Color("#F2F7FC"),RowBackground=Paper,Background=Paper,BorderBrush=Line,BorderThickness=new(1),HeadersVisibility=DataGridHeadersVisibility.Column,GridLinesVisibility=DataGridGridLinesVisibility.Horizontal,HorizontalGridLinesBrush=Line,RowHeight=compact?33:39,CanUserAddRows=false,EnableColumnVirtualization=true,EnableRowVirtualization=true};
+  if(!SystemParameters.HighContrast)grid.ColumnHeaderStyle=StudioChrome.GridHeaders();
   if(sheet is not null)foreach(var f in sheet.Fields){
    if(compact&&(f.Key is "day" or "notes" or "minutes" or "type_id" or "appointment_id"))continue;
-   if(f.Kind==Kind.Link){
-    var values=store.Read(f.Extra).Rows.Cast<DataRow>().Select(r=>new Choice((long)r["id"],Store.Describe(f.Extra,r))).ToArray();
-    grid.Columns.Add(new DataGridTextColumn{Header=f.Label,Binding=new Binding("["+f.Key+"]"){Converter=new LinkName(values)},Width=new DataGridLength(1,DataGridLengthUnitType.SizeToCells),MinWidth=76});
-   }else grid.Columns.Add(new DataGridTextColumn{Header=f.Label,Binding=new Binding("["+f.Key+"]"),Width=f.Kind is Kind.Time or Kind.Number?new DataGridLength(85):new DataGridLength(1,DataGridLengthUnitType.SizeToCells),MinWidth=74});
+   if(!dt.Columns.Contains(f.Key))continue;
+   var choices=Choices(f);
+   var display=new Binding("["+f.Key+"]"){Mode=BindingMode.OneWay};if(f.Kind==Kind.Link)display.Converter=new LinkName(choices);
+   var view=new FrameworkElementFactory(typeof(TextBlock));view.SetBinding(TextBlock.TextProperty,display);
+   view.SetBinding(FrameworkElement.ToolTipProperty,display);
+   view.SetValue(FrameworkElement.MarginProperty,Pad(8,4));view.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+   if(f.Key=="status"&&!SystemParameters.HighContrast){
+    var st=new Style(typeof(TextBlock));st.Setters.Add(new Setter(TextBlock.FontWeightProperty,FontWeights.SemiBold));
+    foreach(var (label,bg,fg) in new[]{("Geplant","#E4F0FC","#124575"),("Bestätigt","#CEE9F7","#114D70"),("Laufend","#FBE8C7","#69420B"),("Abgeschlossen","#DDF1E6","#245239"),("Erledigt","#DDF1E6","#245239"),("Abgesagt","#FCE2E4","#822A34"),("Offen","#FBE8C7","#69420B"),("Aufgeklärt","#DDF1E6","#245239")}){
+     var t=new DataTrigger{Binding=new Binding("["+f.Key+"]"),Value=label};
+     t.Setters.Add(new Setter(TextBlock.BackgroundProperty,Color(bg)));t.Setters.Add(new Setter(TextBlock.ForegroundProperty,Color(fg)));st.Triggers.Add(t);
+    }
+    view.SetValue(FrameworkElement.StyleProperty,st);view.SetValue(TextBlock.PaddingProperty,Pad(6,3));
+   }
+   bool combo=f.Kind is Kind.Choice or Kind.Link;
+   var col=new FieldColumn(f,combo){Header=f.Label,CellTemplate=CellTemplateFor(view),ClipboardContentBinding=display,SortMemberPath=f.Key,MinWidth=f.Key=="case_id"?190:73,
+    Width=f.Kind is Kind.Time or Kind.Number?new DataGridLength(90):new DataGridLength(1,DataGridLengthUnitType.SizeToCells),IsReadOnly=!editable};
+   if(editable){
+    var edit=new FrameworkElementFactory(combo?typeof(ComboBox):typeof(TextBox));
+    edit.SetValue(AutomationProperties.NameProperty,f.Label);
+    var binding=new Binding("["+f.Key+"]"){Mode=BindingMode.TwoWay,UpdateSourceTrigger=UpdateSourceTrigger.Explicit};
+    if(f.Kind==Kind.Choice){edit.SetValue(ItemsControl.ItemsSourceProperty,f.Extra.Split('|'));edit.SetBinding(System.Windows.Controls.Primitives.Selector.SelectedValueProperty,binding);}
+    else if(f.Kind==Kind.Link){
+     edit.SetValue(ItemsControl.ItemsSourceProperty,f.Optional?new[]{new Choice(0,"—")}.Concat(choices).ToArray():choices);
+     edit.SetValue(ItemsControl.DisplayMemberPathProperty,"Label");edit.SetValue(System.Windows.Controls.Primitives.Selector.SelectedValuePathProperty,"Key");
+     edit.SetBinding(System.Windows.Controls.Primitives.Selector.SelectedValueProperty,binding);
+    }else{edit.SetBinding(TextBox.TextProperty,binding);edit.SetValue(Control.PaddingProperty,Pad(4,3));}
+    col.CellEditingTemplate=CellTemplateFor(edit);
+   }
+   grid.Columns.Add(col);
   }
   return grid;
  }
  sealed class LinkName(Choice[] values):IValueConverter {
-  public object Convert(object value,Type type,object parameter,CultureInfo culture)=>value is long id?values.FirstOrDefault(c=>c.Key==id)?.Label??"—":"—";
+  readonly Dictionary<long,string> map=values.ToDictionary(x=>x.Key,x=>x.Label);
+  public object Convert(object value,Type type,object parameter,CultureInfo culture)=>value is long id?map.GetValueOrDefault(id)??"—":"—";
   public object ConvertBack(object value,Type type,object parameter,CultureInfo culture)=>Binding.DoNothing;
  }
  bool Edit(Sheet s,DataRow? existing,Dictionary<string,string?>? defaults,DateOnly? from=null,bool copy=false){
@@ -351,12 +544,30 @@ internal sealed class MainWindow:Window {
   filters.Children.Add(Text("Von   "));filters.Children.Add(from);filters.Children.Add(Text("Bis   "));filters.Children.Add(to);
   TextBox Input(string title){filters.Children.Add(Text(title+"  ",12));var t=new TextBox{Width=112,Margin=new(0,0,7,0),Padding=Pad(3,5)};AutomationProperties.SetName(t,title);filters.Children.Add(t);return t;}
   var word=Input("Suchwort");var inc=Input("+ Device");var exc=Input("− Device");
+  var structured=new WrapPanel{Margin=new(0,0,0,8)};
+  var studyPanel=new Expander{Header="Fachfilter · Alter, Interventionsart und Beteiligte",Content=structured,Margin=new(0,0,0,8)};
+  DockPanel.SetDock(studyPanel,Dock.Top);
+  TextBox Age(string label){var t=new TextBox{Width=58,Margin=new(0,2,10,2),Padding=Pad(4,3)};structured.Children.Add(Text(label+"  ",12));structured.Children.Add(t);AutomationProperties.SetName(t,label);return t;}
+  var min=Age("Alter ab");var max=Age("Alter bis");
+  ComboBox StudyCombo(string label,string table){
+   var rows=store.Read(table).Rows.Cast<DataRow>().Select(r=>new Choice(Convert.ToInt64(r["id"]),r["name"].ToString()!));
+   var c=new ComboBox{Width=145,ItemsSource=new[]{new Choice(0,"Alle")}.Concat(rows).ToArray(),SelectedValuePath="Key",DisplayMemberPath="Label",SelectedIndex=0,Margin=new(0,2,10,2)};
+   structured.Children.Add(Text(label+"  ",12));structured.Children.Add(c);AutomationProperties.SetName(c,label);return c;
+  }
+  var studyType=StudyCombo("Art","types");var studyStaff=StudyCombo("Beteiligte","staff");var studyRole=StudyCombo("Rolle","roles");
+  static int? AgeVal(string? s){if(string.IsNullOrWhiteSpace(s))return null;if(int.TryParse(s,out var value)&&value is >=0 and <=130)return value;throw new ArgumentException("Alter muss zwischen 0 und 130 liegen.");}
+  static long? LinkVal(ComboBox c)=>c.SelectedValue is long id&&id>0?id:null;
+  StudyFilter Criteria()=>new(AgeVal(min.Text),AgeVal(max.Text),LinkVal(studyType),LinkVal(studyStaff),LinkVal(studyRole));
+
   var count=Text("",15,Sea,true);count.Margin=new(0,4,0,8);DockPanel.SetDock(count,Dock.Top);
   var host=new ContentControl();DataTable? current=null;
   DateOnly? D(DatePicker f)=>f.SelectedDate.HasValue?DateOnly.FromDateTime(f.SelectedDate.Value):null;
   void Display(DataTable result){
    current=result;
-   if(result.Columns.Contains("Zeitraum"))count.Text=result.Rows.Count==0?"Keine freigegebenen Jahresaggregate (mindestens fünf Interventionen je Jahr).":"Jahresaggregate · Kleingruppen unterdrückt";
+   if(result.Columns.Contains("Zeitraum")){
+    filters.Visibility=Visibility.Collapsed;studyPanel.Visibility=Visibility.Collapsed;
+    count.Text=result.Rows.Count==0?"Keine freigegebenen Jahresaggregate (mindestens fünf Interventionen je Jahr).":"Jahresaggregate · Kleingruppen unterdrückt";
+   }
    else{var units=result.Rows.Cast<DataRow>().Sum(r=>Convert.ToInt64(r["Devices"]));count.Text=$"{result.Rows.Count} Interventionen   ·   {units} verwendete oder implantierte Devices";}
    host.Content=MakeGrid(result);
   }
@@ -366,8 +577,8 @@ internal sealed class MainWindow:Window {
    try{
     var a=D(from);var b=D(to);if(a>b)throw new ArgumentException("Startdatum liegt nach dem Enddatum.");
     var w=word.Text??"";var i=inc.Text??"";var x=exc.Text??"";
-    count.Text="Auswertung wird geladen …";
-    var result=await Task.Run(()=>(lan is not null?(IData)lan:store).Research(a,b,w,i,x));
+    var criteria=Criteria();count.Text="Auswertung wird geladen …";
+    var result=await Task.Run(()=>(lan is not null?(IData)lan:store).Research(a,b,w,i,x,criteria));
     if(ticket==querySerial)Display(result);
    }catch(Exception e){if(ticket==querySerial)count.Text=e.Message;}
   }
@@ -377,27 +588,35 @@ internal sealed class MainWindow:Window {
   AutomationProperties.SetName(saved,"Gespeicherte Auswertung");row.Children.Add(saved);
   row.Children.Add(Button("Laden",()=>Run(()=>{if(saved.SelectedItem is DataRowView r){
    foreach(var (picker,key) in new[]{(from,"after_day"),(to,"before_day")})picker.SelectedDate=DateTime.TryParseExact(r[key].ToString(),"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var d)?d:null;
-   word.Text=r["word"].ToString();inc.Text=r["include_device"].ToString();exc.Text=r["exclude_device"].ToString();Query();
+   word.Text=r["word"].ToString();inc.Text=r["include_device"].ToString();exc.Text=r["exclude_device"].ToString();
+   min.Text=r["age_min"].ToString();max.Text=r["age_max"].ToString();
+   foreach(var (box,key) in new[]{(studyType,"study_type"),(studyStaff,"study_staff"),(studyRole,"study_role")})box.SelectedValue=r[key] is long id?id:0L;
+   Query();
   }})));
-  if(cache is null||cache.MayWrite("queries"))row.Children.Add(Button("Filter speichern",()=>{var d=new Dictionary<string,string?>{{"after_day",D(from)?.ToString("yyyy-MM-dd")},{"before_day",D(to)?.ToString("yyyy-MM-dd")},{"word",word.Text},{"include_device",inc.Text},{"exclude_device",exc.Text}};if(Edit(Model.Get("queries"),null,d))saved.ItemsSource=store.Read("queries").DefaultView;}));
-  var export=Button("CSV · Jahresaggregate",()=>{});
+  if(cache is null||cache.MayWrite("queries"))row.Children.Add(Button("Filter speichern",()=>Run(()=>{var f=Criteria();var d=new Dictionary<string,string?>{{"after_day",D(from)?.ToString("yyyy-MM-dd")},{"before_day",D(to)?.ToString("yyyy-MM-dd")},{"word",word.Text},{"include_device",inc.Text},{"exclude_device",exc.Text},
+  {"age_min",f.MinAge?.ToString()},{"age_max",f.MaxAge?.ToString()},{"study_type",f.Type?.ToString()},{"study_staff",f.Staff?.ToString()},{"study_role",f.Role?.ToString()}};
+  if(Edit(Model.Get("queries"),null,d)){if(cache is not null)Render();else saved.ItemsSource=store.Read("queries").DefaultView;}
+  })));
+  var export=Button("Export · Jahresaggregate",()=>{});
   export.Click+=async (_,_)=>{
-   var dialog=new SaveFileDialog{FileName="NEOS-Demo-Jahresaggregate.csv",Filter="CSV|*.csv",AddExtension=true};
+   var dialog=new SaveFileDialog{FileName="NEOS-Demo-Jahresaggregate",Filter="Excel-Arbeitsmappe|*.xlsx|PDF-Dokument|*.pdf|CSV-Datei|*.csv",AddExtension=true,OverwritePrompt=false};
    if(dialog.ShowDialog(this)!=true)return;
    try{export.IsEnabled=false;
-    var aggregate=await Task.Run(()=>(lan is not null?(IData)lan:store).ExportAggregate());
-    using var stream=new FileStream(dialog.FileName,FileMode.CreateNew,FileAccess.Write);using var writer=new StreamWriter(stream,new System.Text.UTF8Encoding(true));writer.Write(Store.Csv(aggregate));
+    var format=dialog.FilterIndex switch{1=>ExportFormat.Excel,2=>ExportFormat.Pdf,_=>ExportFormat.Csv};
+    var ext=format switch{ExportFormat.Excel=>".xlsx",ExportFormat.Pdf=>".pdf",_=>".csv"};
+    if(!Path.GetExtension(dialog.FileName).Equals(ext,StringComparison.OrdinalIgnoreCase))throw new IOException("Dateiendung und Exportformat stimmen nicht überein.");
+    await Task.Run(()=>{var aggregate=(lan is not null?(IData)lan:store).ExportAggregate();TabularExports.WriteNew(dialog.FileName,aggregate,format);});
     feedback.Text="Nur Jahresaggregate exportiert. Keine Einzelzeilen.";
    }catch(Exception e){feedback.Text=e.Message;}finally{export.IsEnabled=true;}
   };
   row.Children.Add(export);
-  grid.Children.Add(filters);grid.Children.Add(row);grid.Children.Add(count);grid.Children.Add(host);
+  grid.Children.Add(filters);grid.Children.Add(studyPanel);grid.Children.Add(row);grid.Children.Add(count);grid.Children.Add(host);
   if(lan is not null)Display(store.Research(null,null,"","",""));else Query();return grid;
  }
  UIElement Settings() {
   var tabs=new TabControl{Background=Milk,BorderThickness=new(0)};
   var common=new StackPanel();common.Children.Add(Text("Lokale Testumgebung",21,Ink,true));common.Children.Add(Text("Die Daten liegen ausschließlich im Programmordner. Dieser Stand ist nicht für echte Patientendaten oder Klinikbetrieb freigegeben.",14,Muted));
-  common.Children.Add(Button("Geprüfte Testdaten-Sicherung anlegen",()=>Run(()=>{var d=new SaveFileDialog{FileName=$"NEOS-Demo-{DateTime.Now:yyyyMMdd-HHmmss}.sqlite",Filter="SQLite-Sicherung|*.sqlite",AddExtension=true};if(d.ShowDialog(this)==true){store.Backup(d.FileName);feedback.Text="Sicherung angelegt und auf Integrität geprüft.";}}),true));
+  if(lan is null)common.Children.Add(Button("Geprüfte Testdaten-Sicherung anlegen",()=>Run(()=>{var d=new SaveFileDialog{FileName=$"NEOS-Demo-{DateTime.Now:yyyyMMdd-HHmmss}.sqlite",Filter="SQLite-Sicherung|*.sqlite",AddExtension=true};if(d.ShowDialog(this)==true){store.Backup(d.FileName);feedback.Text="Sicherung angelegt und auf Integrität geprüft.";}}),true));
   common.Children.Add(Text("Impressum",19,Sea,true));common.Children.Add(Text("Dr. med. Jens Maybaum · LOA Klinik für Neuroradiologie\nDr. med. Markus Lurz · LOA Klinik für Radiologie und Nuklearmedizin",14,Ink));
   tabs.Items.Add(new TabItem{Header="Betrieb & Impressum",Content=Box(common)});
   tabs.Items.Add(new TabItem{Header="Stammdaten",Content=Tabs(["areas","wards","staff","types","roles","makers","device_categories","devices"])});
