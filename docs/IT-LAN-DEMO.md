@@ -37,3 +37,15 @@
 ```
 
 Für den Produktivbetrieb fehlen u.a. Freigabe der Klinik-IT, Penetrationsprüfung, Härtung, Zugriffs-/Lösch- und Archivierungskonzept, ruhende Verschlüsselung, unabhängige Wiederherstellungsprüfung, Anwendungssignierung und zugesicherte Betriebsprozesse.
+
+## Verschlüsselte Testsicherung und unabhängige Rücksicherung (ab 0.2)
+Der serverseitige CLI-Befehl ist für einen von der IT verwalteten, gesonderten Backup-Job vorgesehen; kein Client muss geöffnet sein. Der Zeitplan, Aufbewahrung, Ausfallsignal und Rotation bleiben Betreiberaufgaben. In einer gesicherten Testumgebung führt die IT z. B. aus:
+
+1. Einen zufälligen 256-Bit-Schlüssel im IT-Geheimnisspeicher verwalten und nur im Prozesskontext des Backup-Jobs als Base64 in `NEOS_BACKUP_KEY_B64` bereitstellen. Schlüssel getrennt vom Sicherungsziel und wiederherstellbar verwahren.
+2. `NEOS-Server.exe --backup PFAD_ZUR_DATENBANK/neos-demo.sqlite NEUE_DATEI.neosbak`
+3. In getrenntem geschütztem Wiederherstellungsordner: `NEOS-Server.exe --restore-verify NEUE_DATEI.neosbak NEUE_PRUEFDATEI.sqlite`
+4. Ergebnisse und Exitcode kontrollieren. Die laufende Datenbank wird nie ersetzt. Prüfdateien getrennt schützen und nach geregelter Frist löschen. Einen Probeausfall mit einem zweiten Betreiberkonto durchspielen.
+
+Verschlüsselte Ausgabe wird erst veröffentlicht, wenn sie vollständig geschrieben ist; Probewiederherstellung erst nach Authentifizierung des gesamten Inhalts und den DB-Prüfungen. Backup erfordert kurzfristig einen Klartext-Snapshot **im geschützten Ordner der Live-Testdatenbank**. Wiederherstellung schreibt Klartext **in den für die Prüfung freigegebenen Ordner**. Deshalb auch temporäre Dateien und Wiederherstellung nur auf freigegebenem verschlüsseltem Datenträger mit begrenzten ACLs zulassen. Ein Prozessabbruch kann ein Staging-Artefakt zurücklassen; danach den separaten Testordner kontrolliert bereinigen. Ein verloren gegangener Schlüssel kann nicht wiederhergestellt werden.
+
+Ab 0.2 sind Zugriffe auf Planungsdaten und Einzelfallauswertungen enger getrennt. Die Zertifikatszuordnung kann für `admin`, `clinical` und `research` separat `"export": true` erhalten; Standard ist `false`. Auch mit diesem Recht sind Serverexporte auf Jahresaggregate oberhalb der Mindestfallzahl beschränkt. Keine klinischen Rohdatenexporte in diesem Paket.

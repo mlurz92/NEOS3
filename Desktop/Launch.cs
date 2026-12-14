@@ -31,7 +31,7 @@ internal static class Launch {
  }
 }
 internal sealed class MainWindow:Window {
- readonly IData store; readonly Grid work=new(); readonly StackPanel menu=new(); readonly TextBlock feedback=new();
+ readonly IData store; readonly LanStore? lan; readonly RemoteView? cache; int loadSerial; bool loadingRemote; bool lastLoadOkay; readonly Grid work=new(); readonly StackPanel menu=new(); readonly TextBlock feedback=new();
  readonly List<Button> nav=new(); DateOnly day=DateOnly.FromDateTime(DateTime.Today); string section="Übersicht";
  string period="Tag", q="", group="", state=""; bool reloading;
  static readonly string[] Modules=["Übersicht","Tagesplanung","Monatsplanung","Interventionen","Patienten","Aufklärungen","Wochenplan","Dienstplanung","Aufgaben","Auswertungen","Einstellungen"];
@@ -50,7 +50,7 @@ internal sealed class MainWindow:Window {
  static DateOnly Monday(DateOnly d)=>d.AddDays(-((int)d.DayOfWeek+6)%7);
  static string Iso(DateOnly d)=>d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
  public MainWindow(IData data){
-  store=data;Title="NEOS · Neuroradiologisches Organisations- und Ressourcen-System · TEST";Width=1390;Height=865;MinWidth=860;MinHeight=560;FontFamily=new FontFamily("Segoe UI");FontSize=14;Background=Milk;Foreground=Ink;WindowStartupLocation=WindowStartupLocation.CenterScreen;
+  lan=data as LanStore;if(lan is not null)cache=new(lan);store=cache is not null?cache:data;Title="NEOS · Neuroradiologisches Organisations- und Ressourcen-System · TEST";Width=1390;Height=865;MinWidth=860;MinHeight=560;FontFamily=new FontFamily("Segoe UI");FontSize=14;Background=Milk;Foreground=Ink;WindowStartupLocation=WindowStartupLocation.CenterScreen;
   var root=new Grid();root.RowDefinitions.Add(new(){Height=new GridLength(89)});root.RowDefinitions.Add(new());root.ColumnDefinitions.Add(new(){Width=new GridLength(186)});root.ColumnDefinitions.Add(new());
   var header=new Grid{Background=new LinearGradientBrush(System.Windows.Media.Color.FromRgb(241,249,255),System.Windows.Media.Color.FromRgb(12,70,113),0)};
   header.ColumnDefinitions.Add(new(){Width=new GridLength(192)});header.ColumnDefinitions.Add(new());header.ColumnDefinitions.Add(new(){Width=new GridLength(220)});
@@ -60,7 +60,7 @@ internal sealed class MainWindow:Window {
   title.Children.Add(Text("Klinik für Neuroradiologie  |  Klinikum St. Georg Leipzig",13,Deep));At(header,title,0,1);
   if(Artwork("header.png",150,86) is Image brain){brain.Opacity=.35;brain.HorizontalAlignment=HorizontalAlignment.Right;brain.Margin=new(0,0,35,0);At(header,brain,0,1);}
   var who=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new(8,0,8,0)};
-  who.Children.Add(Text(DateTime.Today.ToString("ddd, dd.MM.yyyy",CultureInfo.GetCultureInfo("de-DE")),13,Paper,true));who.Children.Add(Text(store is LanStore?"KLINIKNETZ-TEST · FIKTIVE DATEN":"EINZELPLATZ · FIKTIVE DATEN",11,Paper,true));At(header,who,0,2);
+  who.Children.Add(Text(DateTime.Today.ToString("ddd, dd.MM.yyyy",CultureInfo.GetCultureInfo("de-DE")),13,Paper,true));who.Children.Add(Text(lan is not null?"KLINIKNETZ-TEST · FIKTIVE DATEN":"EINZELPLATZ · FIKTIVE DATEN",11,Paper,true));At(header,who,0,2);
   At(root,header);Grid.SetColumnSpan(header,2);
   var rail=new DockPanel{Background=Deep,LastChildFill=true};
   if(Artwork("sidebar.png",136,136) is Image side){side.Opacity=.55;side.Margin=new(12);DockPanel.SetDock(side,Dock.Bottom);rail.Children.Add(side);}
@@ -71,12 +71,12 @@ internal sealed class MainWindow:Window {
   }
   work.Margin=new Thickness(22,16,22,12);work.RowDefinitions.Add(Auto());work.RowDefinitions.Add(Auto());work.RowDefinitions.Add(new());work.RowDefinitions.Add(Auto());At(root,work,1,1);Content=root;
   KeyDown+=(_,e)=>{if(e.Key==Key.F5){Render();e.Handled=true;}};Render();
-  if(store is LanStore remote){
+  if(lan is LanStore remote){
    var polling=new DispatcherTimer{Interval=TimeSpan.FromSeconds(8)};bool checking=false;long? seen=null;
    polling.Tick+=async (_,_)=>{
     if(checking || !IsActive || Keyboard.FocusedElement is TextBox or ComboBox or DatePicker)return;
     checking=true;
-    try{long version=await Task.Run(remote.Version);if(!seen.HasValue||version!=seen.Value){seen=version;Render();}}
+    try{long version=await Task.Run(remote.Version);if(!lastLoadOkay||!seen.HasValue||version!=seen.Value){seen=version;Render();}}
     catch(Exception){feedback.Text="Testserver nicht erreichbar · keine automatische Aktualisierung.";}
     finally{checking=false;}
    };
@@ -89,6 +89,56 @@ internal sealed class MainWindow:Window {
   try{return new Image{Source=new BitmapImage(new Uri(path)),Width=w,Height=h,Stretch=Stretch.Uniform,IsHitTestVisible=false};}catch{return null;}
  }
  void Render(){
+  if(lan is null){Paint();return;}
+  loadSerial++;
+  if(!loadingRemote)_=LoadAndPaint();
+ }
+ async Task LoadAndPaint(){
+  if(lan is null||cache is null)return;
+  loadingRemote=true;
+  work.IsEnabled=false;
+  try{
+   while(true){
+    int ticket=loadSerial;
+    var plan=PlanReads();
+    if(!work.Children.Contains(feedback))At(work,feedback,3);
+    feedback.Text="Aktueller Stand wird vom Klinik-Testserver geladen …";
+    try{
+     var snapshot=await Task.Run(()=>RemoteView.Load(lan,plan.Keys,plan.Day,plan.Research));
+     if(ticket!=loadSerial)continue;
+     cache.Set(snapshot);lastLoadOkay=true;Paint();
+    }catch(Exception e){
+     if(ticket!=loadSerial)continue;
+     lastLoadOkay=false;work.Children.Clear();
+     At(work,Text(section+" konnte nicht geladen werden. Keine veralteten Daten werden angezeigt. F5 versucht erneut.\n"+e.Message,15,Ink),2);
+     At(work,feedback,3);feedback.Text="Kliniknetz-Test · Ansicht nicht aktualisiert";
+    }
+    break;
+   }
+  } finally {work.IsEnabled=true;loadingRemote=false;}
+ }
+ (ReadKey[] Keys,DateOnly? Day,bool Research) PlanReads(){
+  HashSet<ReadKey> keys=[];
+  void Add(string table,DateOnly? a=null,DateOnly? b=null, bool related=true){
+   keys.Add(new(table,a,b));
+   if(related)foreach(var e in Model.Get(table).Fields.Where(f=>f.Kind==Kind.Link))keys.Add(new(e.Extra));
+  }
+  switch(section){
+   case "Übersicht": Add("appointments",day,day);Add("consents",day,day);Add("patients");break;
+   case "Tagesplanung": {var span=Range();Add("appointments",span.Item1,span.Item2);Add("patients");break;}
+   case "Monatsplanung": {var first=new DateOnly(day.Year,day.Month,1);Add("appointments",first,first.AddMonths(1).AddDays(-1));Add("patients");break;}
+   case "Interventionen": foreach(var t in new[]{"interventions","intervention_types","participation","materials"})Add(t);break;
+   case "Patienten": Add("patients");Add("cases");break;
+   case "Aufklärungen": Add("consents",day,day);break;
+   case "Wochenplan": Add("week_rows",Monday(day),Monday(day));Add("templates");break;
+   case "Dienstplanung": Add("shifts",Monday(day),Monday(day).AddDays(6));break;
+   case "Aufgaben": Add("tasks");break;
+   case "Auswertungen": Add("queries");break;
+   case "Einstellungen": foreach(var t in new[]{"areas","wards","staff","types","roles","makers","device_categories","devices","templates"})Add(t);break;
+  }
+  return (keys.ToArray(),section=="Übersicht"?day:null,section=="Auswertungen");
+ }
+ void Paint(){
   if(reloading)return;reloading=true;
   try{
    foreach(var (b,i) in nav.Select((b,i)=>(b,i))){bool active=Modules[i]==section;b.Background=active?Sea:Deep;b.FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;}
@@ -131,7 +181,7 @@ internal sealed class MainWindow:Window {
    };
    At(work,view,2);
    feedback.Margin=new(0,8,0,0);feedback.Foreground=Muted;feedback.FontSize=12;
-   feedback.Text=store is LanStore?"Kliniknetz-Test  ·  Fiktive Daten  ·  F5 aktualisiert":"Lokaler Testbetrieb   ·   F5 aktualisiert   ·   Keine Verbindung zu Servern";
+   feedback.Text=lan is not null?"Kliniknetz-Test  ·  Fiktive Daten  ·  F5 aktualisiert":"Lokaler Testbetrieb   ·   F5 aktualisiert   ·   Keine Verbindung zu Servern";
    At(work,feedback,3);
   }catch(Exception e){At(work,Text(e.Message,15,Ink),2);}
   finally{reloading=false;}
@@ -187,7 +237,16 @@ internal sealed class MainWindow:Window {
   var host=new DockPanel();var bar=new WrapPanel{Margin=new(0,0,0,8)};DockPanel.SetDock(bar,Dock.Top);
   bar.Children.Add(Text($"KW {ISOWeek.GetWeekOfYear(mon.ToDateTime(TimeOnly.MinValue)):00}/{ISOWeek.GetYear(mon.ToDateTime(TimeOnly.MinValue))}    ",15,Sea,true));
   var t=new ComboBox{ItemsSource=store.Read("templates").Rows.Cast<DataRow>().Select(r=>r["name"].ToString()).Distinct().ToArray(),MinWidth=160,Margin=new(5,0,8,0),SelectedIndex=0};AutomationProperties.SetName(t,"Wochenplanvorlage");bar.Children.Add(t);
-  bar.Children.Add(Button("Vorlage übernehmen",()=>Run(()=>{if(t.SelectedItem is not string name)throw new ArgumentException("Keine Vorlage ausgewählt.");store.CopyWeek(mon,name);Render();})));
+  if(cache is null||cache.MayWrite("week_rows")){
+   var copy=Button("Vorlage übernehmen",()=>{});
+   copy.Click+=async (_,_)=>{
+    if(t.SelectedItem is not string name){feedback.Text="Keine Vorlage ausgewählt.";return;}
+    copy.IsEnabled=false;
+    try{await Task.Run(()=>store.CopyWeek(mon,name));Render();}catch(Exception e){feedback.Text=e.Message;}
+    finally{copy.IsEnabled=true;}
+   };
+   bar.Children.Add(copy);
+  }
   host.Children.Add(bar);host.Children.Add(current);return host;
  }
  UIElement Tabs(string[] tables) {
@@ -198,17 +257,25 @@ internal sealed class MainWindow:Window {
   tabs.SelectedIndex=0;Fill();return tabs;
  }
  UIElement Records(string name,DateOnly? from=null,DateOnly? to=null,DataTable? table=null,bool compact=false,Dictionary<string,string?>? defaults=null,Action? refresh=null){
+  if(cache?.Denied(name,from,to)==true)return Box(Text("Diese Ansicht ist für das aktuelle Testkonto nicht freigegeben.",13,Muted));
   var s=Model.Get(name);table??=store.Read(name,from,to);var g=MakeGrid(table,s,compact);var panel=new DockPanel();
+  if(cache is not null&&!cache.MayWrite(name)){panel.Children.Add(g);return panel;}
   var controls=new WrapPanel{Margin=new(0,0,0,9)};DockPanel.SetDock(controls,Dock.Top);
   void Refresh(){if(refresh is not null)refresh();else Render();}
   void EditSelected(){if(g.SelectedItem is DataRowView r){if(Edit(s,r.Row,defaults))Refresh();}else feedback.Text="Bitte zuerst einen Eintrag markieren.";}
   controls.Children.Add(Button("+ Neu",()=>{if(Edit(s,null,defaults,from))Refresh();},true));
   controls.Children.Add(Button("Bearbeiten",EditSelected));
   if(!compact){
-   controls.Children.Add(Button("Löschen",()=>Run(()=>{
+   var delete=Button("Löschen",()=>{});
+   delete.Click+=async (_,_)=>{
     if(g.SelectedItem is not DataRowView r)return;
-    if(MessageBox.Show("Markierten Testdatensatz löschen?","NEOS",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes){store.Delete(name,(long)r["id"],(long)r["rev"]);Refresh();}
-   })));
+    if(MessageBox.Show("Markierten Testdatensatz löschen?","NEOS",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+    long id=(long)r["id"], rev=(long)r["rev"];
+    delete.IsEnabled=false;
+    try{await Task.Run(()=>store.Delete(name,id,rev));Refresh();}catch(Exception e){feedback.Text=e.Message;}
+    finally{delete.IsEnabled=true;}
+   };
+   controls.Children.Add(delete);
    if(name=="appointments")controls.Children.Add(Button("Kopieren",()=>{if(g.SelectedItem is DataRowView r&&Edit(s,r.Row,defaults,from,copy:true))Refresh();}));
   }
   g.MouseDoubleClick+=(_,e)=>{if(e.OriginalSource is DependencyObject v&&System.Windows.Controls.ItemsControl.ContainerFromElement(g,v) is DataGridRow)EditSelected();};
@@ -261,11 +328,21 @@ internal sealed class MainWindow:Window {
    AutomationProperties.SetName(entry,f.Label);entry.Margin=new(0,2,0,12);entry.MinHeight=32;
    form.Children.Add(Text(f.Label+(f.Optional?"":" *"),13,Ink,true));form.Children.Add(entry);
   }
-  var ok=Button("Änderung speichern",()=>{try{
-   store.Save(s.Table,existing is null||copy?null:(long)existing["id"],existing is null?0:(long)existing["rev"],fields.ToDictionary(k=>k.Key,k=>k.Value()));
-   popup.DialogResult=true;
-  }catch(Exception e){warning.Text=e.Message;}},true);ok.IsDefault=true;
-  var cancel=Button("Abbrechen",()=>popup.DialogResult=false);cancel.IsCancel=true;buttons.Children.Add(ok);buttons.Children.Add(cancel);
+  var ok=Button("Änderung speichern",()=>{},true);ok.IsDefault=true;
+  var cancel=Button("Abbrechen",()=>popup.DialogResult=false);cancel.IsCancel=true;bool saving=false;
+  popup.Closing+=(_,e)=>{if(saving)e.Cancel=true;};
+  ok.Click+=async (_,_)=>{
+   if(saving)return;
+   try{
+    saving=true;ok.IsEnabled=false;cancel.IsEnabled=false;
+    var values=fields.ToDictionary(k=>k.Key,k=>k.Value());
+    long? id=existing is null||copy?null:(long)existing["id"];long rev=existing is null?0:(long)existing["rev"];
+    await Task.Run(()=>store.Save(s.Table,id,rev,values));
+    saving=false;popup.DialogResult=true;
+   }catch(Exception e){warning.Text=e.Message;}
+   finally{saving=false;ok.IsEnabled=true;cancel.IsEnabled=true;}
+  };
+  buttons.Children.Add(ok);buttons.Children.Add(cancel);
   host.Children.Add(buttons);host.Children.Add(warning);host.Children.Add(new ScrollViewer{Content=form,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});popup.Content=host;return popup.ShowDialog()==true;
  }
  UIElement Analytics(){
@@ -277,9 +354,23 @@ internal sealed class MainWindow:Window {
   var count=Text("",15,Sea,true);count.Margin=new(0,4,0,8);DockPanel.SetDock(count,Dock.Top);
   var host=new ContentControl();DataTable? current=null;
   DateOnly? D(DatePicker f)=>f.SelectedDate.HasValue?DateOnly.FromDateTime(f.SelectedDate.Value):null;
-  void Query(){var a=D(from);var b=D(to);if(a>b)throw new ArgumentException("Startdatum liegt nach dem Enddatum.");
-   current=store.Research(a,b,word.Text??"",inc.Text??"",exc.Text??"");var units=current.Rows.Cast<DataRow>().Sum(r=>Convert.ToInt64(r["Devices"]));
-   count.Text=$"{current.Rows.Count} Interventionen   ·   {units} verwendete oder implantierte Devices";host.Content=MakeGrid(current);}
+  void Display(DataTable result){
+   current=result;
+   if(result.Columns.Contains("Zeitraum"))count.Text=result.Rows.Count==0?"Keine freigegebenen Jahresaggregate (mindestens fünf Interventionen je Jahr).":"Jahresaggregate · Kleingruppen unterdrückt";
+   else{var units=result.Rows.Cast<DataRow>().Sum(r=>Convert.ToInt64(r["Devices"]));count.Text=$"{result.Rows.Count} Interventionen   ·   {units} verwendete oder implantierte Devices";}
+   host.Content=MakeGrid(result);
+  }
+  int querySerial=0;
+  async void Query(){
+   int ticket=++querySerial;
+   try{
+    var a=D(from);var b=D(to);if(a>b)throw new ArgumentException("Startdatum liegt nach dem Enddatum.");
+    var w=word.Text??"";var i=inc.Text??"";var x=exc.Text??"";
+    count.Text="Auswertung wird geladen …";
+    var result=await Task.Run(()=>(lan is not null?(IData)lan:store).Research(a,b,w,i,x));
+    if(ticket==querySerial)Display(result);
+   }catch(Exception e){if(ticket==querySerial)count.Text=e.Message;}
+  }
   filters.Children.Add(Button("Auswerten",()=>Run(Query),true));
   var row=new WrapPanel{Margin=new(0,0,0,9)};DockPanel.SetDock(row,Dock.Top);
   var saved=new ComboBox{ItemsSource=store.Read("queries").DefaultView,DisplayMemberPath="name",MinWidth=160,Margin=new(0,0,6,0)};
@@ -288,9 +379,20 @@ internal sealed class MainWindow:Window {
    foreach(var (picker,key) in new[]{(from,"after_day"),(to,"before_day")})picker.SelectedDate=DateTime.TryParseExact(r[key].ToString(),"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var d)?d:null;
    word.Text=r["word"].ToString();inc.Text=r["include_device"].ToString();exc.Text=r["exclude_device"].ToString();Query();
   }})));
-  row.Children.Add(Button("Filter speichern",()=>{var d=new Dictionary<string,string?>{{"after_day",D(from)?.ToString("yyyy-MM-dd")},{"before_day",D(to)?.ToString("yyyy-MM-dd")},{"word",word.Text},{"include_device",inc.Text},{"exclude_device",exc.Text}};if(Edit(Model.Get("queries"),null,d))saved.ItemsSource=store.Read("queries").DefaultView;}));
-  row.Children.Add(Button("CSV · fiktive Daten",()=>Run(()=>{if(current is null)return;var dialog=new SaveFileDialog{FileName="NEOS-Demo-Auswertung.csv",Filter="CSV|*.csv",AddExtension=true};if(dialog.ShowDialog(this)==true){using var stream=new FileStream(dialog.FileName,FileMode.CreateNew,FileAccess.Write);using var writer=new StreamWriter(stream,new System.Text.UTF8Encoding(true));writer.Write(Store.Csv(current));}})));
-  grid.Children.Add(filters);grid.Children.Add(row);grid.Children.Add(count);grid.Children.Add(host);Query();return grid;
+  if(cache is null||cache.MayWrite("queries"))row.Children.Add(Button("Filter speichern",()=>{var d=new Dictionary<string,string?>{{"after_day",D(from)?.ToString("yyyy-MM-dd")},{"before_day",D(to)?.ToString("yyyy-MM-dd")},{"word",word.Text},{"include_device",inc.Text},{"exclude_device",exc.Text}};if(Edit(Model.Get("queries"),null,d))saved.ItemsSource=store.Read("queries").DefaultView;}));
+  var export=Button("CSV · Jahresaggregate",()=>{});
+  export.Click+=async (_,_)=>{
+   var dialog=new SaveFileDialog{FileName="NEOS-Demo-Jahresaggregate.csv",Filter="CSV|*.csv",AddExtension=true};
+   if(dialog.ShowDialog(this)!=true)return;
+   try{export.IsEnabled=false;
+    var aggregate=await Task.Run(()=>(lan is not null?(IData)lan:store).ExportAggregate());
+    using var stream=new FileStream(dialog.FileName,FileMode.CreateNew,FileAccess.Write);using var writer=new StreamWriter(stream,new System.Text.UTF8Encoding(true));writer.Write(Store.Csv(aggregate));
+    feedback.Text="Nur Jahresaggregate exportiert. Keine Einzelzeilen.";
+   }catch(Exception e){feedback.Text=e.Message;}finally{export.IsEnabled=true;}
+  };
+  row.Children.Add(export);
+  grid.Children.Add(filters);grid.Children.Add(row);grid.Children.Add(count);grid.Children.Add(host);
+  if(lan is not null)Display(store.Research(null,null,"","",""));else Query();return grid;
  }
  UIElement Settings() {
   var tabs=new TabControl{Background=Milk,BorderThickness=new(0)};
@@ -301,7 +403,9 @@ internal sealed class MainWindow:Window {
   tabs.Items.Add(new TabItem{Header="Stammdaten",Content=Tabs(["areas","wards","staff","types","roles","makers","device_categories","devices"])});
   tabs.Items.Add(new TabItem{Header="Wochenvorlagen",Content=Tabs(["templates"])});
   var audit=new TabItem{Header="Änderungsverlauf"};
-  tabs.Items.Add(audit);tabs.SelectionChanged+=(_,e)=>{if(e.Source==tabs&&tabs.SelectedItem==audit)try{audit.Content=MakeGrid(store.Audit());}catch(Exception x){audit.Content=Text(x.Message,13);}};
+  tabs.Items.Add(audit);tabs.SelectionChanged+=async (_,e)=>{if(e.Source==tabs&&tabs.SelectedItem==audit)try{
+   var data=await Task.Run(store.Audit);audit.Content=MakeGrid(data);
+  }catch(Exception x){audit.Content=Text(x.Message,13);}};
   return tabs;
  }
 }

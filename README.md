@@ -19,3 +19,9 @@ Die Desktopansicht enthält elf bedienbare Funktionsbereiche. Geräte, Beteiligu
 Kein vollumfänglicher Abnahmestand des Pflichtenhefts. Noch ausstehend: Excel-artige Zellbearbeitung, vollständige Filter- und Reportlogik, konfigurierbare Datenfelder, XLSX-/PDF-Export, pseudonymisierte Forschungsfreigaben, automatisierte Backups und Wiederherstellung per Oberfläche, Update-Installer, klinisches Rollen-/Rechtekonzept, belastbare Datenverschlüsselung im Ruhezustand und Windows-Abnahmetest inklusive DPI und Klinik-Firewall. Die geplante Mehrbenutzer-Absicherung muss unabhängig geprüft werden. Der lokale Test verarbeitet keine Daten ohne die aktiven Datei- und Gerätezugriffsrechte des Windows-Benutzers, ist aber keine Schutzlösung für personenbezogene Daten.
 
 Das Datenbankschema wird als SQL-Quelle mitgeliefert. Dateien, Zertifikate, Schlüssel und Zugangsdaten gehören nicht ins öffentliche Repository.
+
+## Version 0.2.0 · Härtung vor der Klinikabnahme
+- Netzwerkansichten laden gebündelt und im Hintergrund; konkurrierende und wiederholte Mutationen sind unterscheidbar.
+- Geringere Datenfreigabe für Planung/Lesen und Forschung; Exportrecht separat und nur für Jahresaggregate.
+- Authentifizierte verschlüsselte Testdatensicherung mit geprüfter Wiederherstellung; Live-Datenbankverschlüsselung bleibt Betreiberanforderung.
+- Die [Freigabeprüfung und offenen Abnahmen](docs/FREIGABEPRUEFUNG.md) sind Teil des Stands. Die Änderungen sind keine Freigabe für echte Patientendaten.
