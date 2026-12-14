@@ -8,6 +8,7 @@ namespace Neos;
 public enum Kind { Text, Number, Date, Time, Link, Choice }
 public sealed record Field(string Key,string Label,Kind Kind=Kind.Text,bool Optional=false,string Extra="");
 public sealed record Sheet(string Label,string Table,Field[] Fields,string Sort);
+public sealed record Mutation(Guid Key,string Hash);
 public sealed class Conflict():Exception("Der Eintrag wurde inzwischen geändert. Neu laden und Änderung erneut prüfen.");
 public static class Model {
  static Field T(string k,string l,bool optional=false)=>new(k,l,Kind.Text,optional);
@@ -51,25 +52,45 @@ public sealed class Store: IData {
  }
  public void Initialize() {
    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-   using var c=Open();using var pragma=Cmd(c,"PRAGMA user_version;");
-   var version=Convert.ToInt32(pragma.ExecuteScalar());
-   if(version>1)throw new InvalidOperationException("Die Datenbank stammt aus einer neueren NEOS-Version.");
+   using var c=Open();
    using(var wal=Cmd(c,"PRAGMA journal_mode=WAL;"))wal.ExecuteScalar();
-   if(version==0){
+   using var tx=c.BeginTransaction();
+   using var pragma=Cmd(c,"PRAGMA user_version;",tx);
+   var version=Convert.ToInt32(pragma.ExecuteScalar());
+   if(version>2)throw new InvalidOperationException("Die Datenbank stammt aus einer neueren NEOS-Version.");
+   void Apply(string file){
     var a=typeof(Store).Assembly;
-    using var stream=a.GetManifestResourceStream(a.GetManifestResourceNames().Single(x=>x.EndsWith(".Schema.sql")))!;
+    using var stream=a.GetManifestResourceStream(a.GetManifestResourceNames().Single(x=>x.EndsWith("."+file)))!;
     using var r=new StreamReader(stream);
-    using var tx=c.BeginTransaction();using var m=Cmd(c,r.ReadToEnd(),tx);m.ExecuteNonQuery();tx.Commit();
+    using var m=Cmd(c,r.ReadToEnd(),tx);m.ExecuteNonQuery();
    }
+   if(version==0)Apply("Schema.sql");
+   if(version<2)Apply("V2.sql");
+   tx.Commit();
+ }
+ int? Previous(SqliteConnection c,SqliteTransaction tx,Mutation? m) {
+   if(m is null)return null;
+   using var command=Cmd(c,"SELECT request_hash,outcome FROM applied_operations WHERE actor=$a AND operation_id=$i",tx,("$a",actor),("$i",m.Key.ToString("D")));
+   using var rr=command.ExecuteReader();
+   if(!rr.Read())return null;
+   if(rr.GetString(0)!=m.Hash)throw new Conflict();
+   return rr.GetInt32(1);
+ }
+ void Done(SqliteConnection c,SqliteTransaction tx,Mutation? m,int outcome){
+   if(m is null)return;
+   using var command=Cmd(c,"INSERT INTO applied_operations VALUES ($a,$i,$h,$o,$t)",tx,("$a",actor),("$i",m.Key.ToString("D")),("$h",m.Hash),("$o",outcome),("$t",DateTimeOffset.UtcNow.ToString("O")));
+   command.ExecuteNonQuery();
  }
  static string Day(DateOnly d)=>d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
- public void Save(string table,long? id,long expected,IReadOnlyDictionary<string,string?> fields) {
+ public void Save(string table,long? id,long expected,IReadOnlyDictionary<string,string?> fields)=>Save(table,id,expected,fields,null);
+ public void Save(string table,long? id,long expected,IReadOnlyDictionary<string,string?> fields,Mutation? mutation) {
    var s=Model.Get(table);var v=s.Fields.ToDictionary(x=>x.Key,x=>Validate(x,fields.GetValueOrDefault(x.Key)));
    if(table=="week_rows"&&DateOnly.ParseExact((string)v["monday"]!,"yyyy-MM-dd").DayOfWeek!=DayOfWeek.Monday)
      throw new ArgumentException("Eine Kalenderwoche muss an einem Montag beginnen.");
    if(table=="appointments"&&TimeOnly.ParseExact((string)v["start"]!,"HH:mm").ToTimeSpan().TotalMinutes+(long)v["minutes"]!>1440)
      throw new ArgumentException("Der Termin endet nach Mitternacht.");
    using var c=Open();using var tx=c.BeginTransaction();
+   if(Previous(c,tx,mutation) is not null)return;
    string? before=null;
    if(id is not null) {
      before=Snapshot(c,tx,s,id.Value);
@@ -96,7 +117,7 @@ public sealed class Store: IData {
      using var m=Cmd(c,$"UPDATE {s.Table} SET {string.Join(',',v.Keys.Select(k=>k+"=$"+k))},rev=rev+1 WHERE id=$id AND rev=$rev",tx,p.ToArray());
      if(m.ExecuteNonQuery()!=1)throw new Conflict();
    }
-   Log(c,tx,before is null?"Angelegt":"Bearbeitet",table,id.Value,before,Snapshot(c,tx,s,id.Value));tx.Commit();
+   Log(c,tx,before is null?"Angelegt":"Bearbeitet",table,id.Value,before,Snapshot(c,tx,s,id.Value));Done(c,tx,mutation,1);tx.Commit();
  }
  static object? Validate(Field f,string? input) {
    string value=input?.Trim()??"";
@@ -126,22 +147,61 @@ public sealed class Store: IData {
    using var m=Cmd(c,"INSERT INTO audit (at,actor,kind,entity,target,old_json,new_json) VALUES ($time,$actor,$kind,$table,$id,$old,$new)",tx,
     ("$time",DateTimeOffset.UtcNow.ToString("O")),("$actor",actor),("$kind",kind),("$table",table),("$id",id),("$old",old),("$new",now));m.ExecuteNonQuery();
  }
- public void Delete(string table,long id,long expected) {
+ public void Delete(string table,long id,long expected)=>Delete(table,id,expected,null);
+ public void Delete(string table,long id,long expected,Mutation? mutation) {
    var s=Model.Get(table);using var c=Open();using var tx=c.BeginTransaction();
+   if(Previous(c,tx,mutation) is not null)return;
    var before=Snapshot(c,tx,s,id);using var m=Cmd(c,$"DELETE FROM {s.Table} WHERE id=$i AND rev=$r",tx,("$i",id),("$r",expected));
-   if(m.ExecuteNonQuery()!=1)throw new Conflict();Log(c,tx,"Gelöscht",table,id,before,null);tx.Commit();
+   if(m.ExecuteNonQuery()!=1)throw new Conflict();Log(c,tx,"Gelöscht",table,id,before,null);Done(c,tx,mutation,1);tx.Commit();
  }
- public DataTable Read(string table, DateOnly? from=null,DateOnly? to=null) {
-   var s=Model.Get(table);
+ static (string Sql,(string Name,object? Value)[] Args) ReadQuery(ReadKey key,bool minimal) {
+   var s=Model.Get(key.Table);
    string? day=s.Fields.SingleOrDefault(f=>f.Key=="day"||f.Key=="monday")?.Key;
-   return Select($"SELECT * FROM {s.Table}"+(day!=null&&from.HasValue?$" WHERE {day} BETWEEN $from AND $to":"")+$" ORDER BY {s.Sort},id",("$from",from.HasValue?Day(from.Value):null),("$to",to.HasValue?Day(to.Value):null));
+   string projection=minimal ? key.Table switch{
+     "patients"=>"id,rev,code,name",
+     "appointments"=>"id,rev,day,start,minutes,case_id,area_id,staff_id,type_id,status",
+     "consents"=>"id,rev,case_id,appointment_id,day,status",
+     _=>"*"
+   } : "*";
+   List<string> conditions=[];
+   if(day is not null&&key.From.HasValue)conditions.Add(day+">=$from");
+   if(day is not null&&key.To.HasValue)conditions.Add(day+"<=$to");
+   var filter=conditions.Count>0?" WHERE "+string.Join(" AND ",conditions):"";
+   return ($"SELECT {projection} FROM {s.Table}{filter} ORDER BY {s.Sort},id",[("$from",key.From.HasValue?Day(key.From.Value):null),("$to",key.To.HasValue?Day(key.To.Value):null)]);
+ }
+ public DataTable Read(string table,DateOnly? from=null,DateOnly? to=null)=>ReadSingle(new(table,from,to),false);
+ public DataTable PlanningRead(string table,DateOnly? from=null,DateOnly? to=null)=>ReadSingle(new(table,from,to),true);
+ DataTable ReadSingle(ReadKey key,bool minimal){
+   var (sql,args)=ReadQuery(key,minimal);return Select(sql,args);
+ }
+ public ReadView[] Views(IEnumerable<ReadKey> keys,Func<string,bool> allow,bool minimal,Func<string,bool>? write=null) {
+   using var c=Open();using var tx=c.BeginTransaction(deferred:true);
+   List<ReadView> snap=[];
+   foreach(var key in keys.Distinct()){
+    if(!allow(key.Table)){snap.Add(new(key,null));continue;}
+    var (sql,args)=ReadQuery(key,minimal);
+    using var m=Cmd(c,sql,tx,args);using var rdr=m.ExecuteReader();
+    var t=new DataTable();t.Load(rdr);snap.Add(new(key,GridWire.Pack(t),write?.Invoke(key.Table)==true));
+   }
+   tx.Commit();return snap.ToArray();
  }
  public static string Describe(string table,DataRow r)=>table switch {
    "cases"=>Convert.ToString(r["number"])!, "appointments"=>r["day"]+" "+r["start"],
    "interventions"=>r["day"]+" · "+r["indication"], "patients"=>r["code"]+" · "+r["name"], _=>Convert.ToString(r["name"])!};
  DataTable Select(string sql,params (string Name,object? Value)[] p) {using var c=Open();using var m=Cmd(c,sql,null,p);using var r=m.ExecuteReader();var t=new DataTable();t.Load(r);return t;}
+ public DataTable Aggregate()=>Select("""
+ SELECT substr(i.day,1,4) as 'Zeitraum',COUNT(*) as 'Interventionen',
+ SUM(COALESCE((SELECT SUM(quantity) FROM materials m WHERE m.intervention_id=i.id AND m.status IN ('Verwendet','Implantiert')),0)) as 'Materialeinheiten'
+ FROM interventions i GROUP BY substr(i.day,1,4) HAVING COUNT(*)>=5 ORDER BY 1
+ """);
+ public DataTable ExportAggregate(){
+   using var c=Open();using var tx=c.BeginTransaction();
+   var t=Aggregate();
+   Log(c,tx,"Export erzeugt","Jahresaggregate",0,null,JsonSerializer.Serialize(new{rows=t.Rows.Count}));
+   tx.Commit();return t;
+ }
  public DataTable Audit()=>Select("SELECT at, actor, kind, entity, target FROM audit ORDER BY id DESC LIMIT 300");
- public long Version(){using var c=Open();using var m=Cmd(c,"SELECT COALESCE(MAX(id),0) FROM audit");return (long)m.ExecuteScalar()!;}
+ public long Version(){using var c=Open();using var m=Cmd(c,"SELECT COALESCE(MAX(id),0) FROM audit WHERE kind<>'Export erzeugt'");return (long)m.ExecuteScalar()!;}
  public DataTable Overlaps(DateOnly date)=>Select("""
  SELECT a.id, b.id AS other, a.start, b.start AS other_start, a.area_id=b.area_id AS room,
  a.staff_id IS NOT NULL AND a.staff_id=b.staff_id AS person
@@ -164,14 +224,16 @@ public sealed class Store: IData {
  AND ($exc='' OR NOT EXISTS (SELECT 1 FROM materials m WHERE m.intervention_id=i.id AND m.status IN ('Verwendet','Implantiert') AND instr(lower(m.device_label),lower($exc))>0))
  ORDER BY i.day DESC,i.id
  """,("$from",from.HasValue?Day(from.Value):null),("$to",to.HasValue?Day(to.Value):null),("$word",word.Trim()),("$inc",include.Trim()),("$exc",exclude.Trim()));
- public int CopyWeek(DateOnly date,string template){
+ public int CopyWeek(DateOnly date,string template)=>CopyWeek(date,template,null);
+ public int CopyWeek(DateOnly date,string template,Mutation? mutation){
    if(date.DayOfWeek!=DayOfWeek.Monday)throw new ArgumentException("Montag wählen.");
    using var c=Open();using var tx=c.BeginTransaction();
+   if(Previous(c,tx,mutation) is int prior)return prior;
    using var check=Cmd(c,"SELECT COUNT(*) FROM week_rows WHERE monday=$d",tx,("$d",Day(date)));
    if((long)check.ExecuteScalar()!>0)throw new InvalidOperationException("Für diese Woche sind bereits Einträge vorhanden. Nichts wurde überschrieben.");
    using var m=Cmd(c,"INSERT INTO week_rows (monday,position,title,mo,tu,we,th,fr,sa,su) SELECT $d,position,title,mo,tu,we,th,fr,sa,su FROM templates WHERE name=$n",tx,("$d",Day(date)),("$n",template));
    var count=m.ExecuteNonQuery();if(count==0)throw new ArgumentException("Vorlage nicht gefunden.");
-   Log(c,tx,"Vorlage kopiert","week_rows",0,null,JsonSerializer.Serialize(new{date,template,count}));tx.Commit();return count;
+   Log(c,tx,"Vorlage kopiert","week_rows",0,null,JsonSerializer.Serialize(new{date,template,count}));Done(c,tx,mutation,count);tx.Commit();return count;
  }
  public void Backup(string destination){
    destination=Path.GetFullPath(destination);

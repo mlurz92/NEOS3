@@ -37,4 +37,32 @@ try{
  var backup=Path.Combine(folder,"backup.sqlite");a.Backup(backup);var recovered=new Store(backup,"DEMO");recovered.Initialize();Must(recovered.Read("week_rows").Rows.Count==2,"Sicherung lesbar und vollständig");
  Reject<IOException>(()=>a.Backup(backup),"Vorhandene Sicherung nicht überschrieben");
  Must(a.Audit().Rows.Count>=5,"Änderung und Sicherungsstand nachvollziehbar");
+ var keys=System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+ var encrypted=Path.Combine(folder,"encrypted.neosbak");var decoded=Path.Combine(folder,"recovery.sqlite");
+ EncryptedBackup.Create(a,folder,encrypted,keys);
+ EncryptedBackup.RestoreForVerification(encrypted,decoded,keys);
+ Must(new Store(decoded,"DEMO-CHECK").Read("patients").Rows.Count==2,"Verschlüsselte Sicherung: erfolgreiche Testwiederherstellung");
+ var buffer=File.ReadAllBytes(encrypted);buffer[^1]^=1;var bad=Path.Combine(folder,"manipuliert.neosbak");File.WriteAllBytes(bad,buffer);
+ var rejected=Path.Combine(folder,"rejected.sqlite");
+ Reject<System.Security.Cryptography.CryptographicException>(()=>EncryptedBackup.RestoreForVerification(bad,rejected,keys),"Manipulierte Sicherung abgewiesen");
+ Must(!File.Exists(rejected),"Fehlgeschlagener Restore veröffentlicht keine Datei");
+ Reject<System.Security.Cryptography.CryptographicException>(()=>EncryptedBackup.RestoreForVerification(encrypted,rejected,new byte[32]),"Separater richtiger Wiederherstellungsschlüssel ist erforderlich");
+ Reject<IOException>(()=>EncryptedBackup.RestoreForVerification(encrypted,decoded,keys),"Vorhandene Datenbank wird nicht überschrieben");
+ var aggregate=a.Aggregate();Must(aggregate.Columns.Count==3&&aggregate.Rows.Count==0,"Kleine Fallzahl nicht offengelegt");
+ var snapshot=a.Views([new("patients"),new("interventions")],t=>t=="patients",true);
+ Must(snapshot[0].Payload?.Columns.Contains("dob")==false&&snapshot[1].Payload is null,"Geburtsdaten und Interventionen nicht im schmalen Lesesnapshot");
+ var migrate=Path.Combine(folder,"legacy.sqlite");
+ using(var c=new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+migrate+";Pooling=False")){
+  c.Open();using var command=c.CreateCommand();
+  var assembly=typeof(Store).Assembly;using var stream=assembly.GetManifestResourceStream(assembly.GetManifestResourceNames().Single(n=>n.EndsWith(".Schema.sql")))!;
+  using var read=new StreamReader(stream);command.CommandText=read.ReadToEnd()+" INSERT INTO patients(code,name,dob,sex) VALUES ('DEMO-MIG','Fiktive Migration','1980-01-01','unbekannt');";command.ExecuteNonQuery();
+ }
+ var upgraded=new Store(migrate,"DEMO-Migration");upgraded.Initialize();upgraded.Initialize();
+ Must(upgraded.Read("patients").Rows[0]["code"].ToString()=="DEMO-MIG","Migration Version 1 zu 2 erhält bestehende Demo-Datensätze");
+ var prior=b.Read("appointments").Rows[0];var next=Values(Model.Get("appointments"),prior);next["notes"]="NEUE ÄNDERUNG";
+ var consistent=a.Views([new("patients"),new("appointments")],t=>{
+  if(t=="appointments")b.Save("appointments",(long)prior["id"],(long)prior["rev"],next);
+  return true;
+ },false);
+ Must(consistent[1].Payload!.Rows.All(r=>!r.Contains("NEUE ÄNDERUNG"))&&b.Read("appointments").Rows[0]["notes"].ToString()=="NEUE ÄNDERUNG","Lesesnapshot bleibt über parallelen Schreibzugriff konsistent");
 }finally{Directory.Delete(folder,true);}

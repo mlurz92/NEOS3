@@ -11,6 +11,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 def sh(*args, cwd):
     return subprocess.check_output(args, cwd=cwd, stderr=subprocess.DEVNULL).decode()
@@ -18,7 +19,7 @@ def sh(*args, cwd):
 def run(dotnet, assembly):
     with tempfile.TemporaryDirectory(prefix='neos-lan-demo-') as tmp:
         tmp = pathlib.Path(tmp)
-        names = ('server', 'a', 'b', 'reader')
+        names = ('server', 'a', 'b', 'reader', 'research')
         hashes = {}
         for n in names:
             args=['openssl','req','-x509','-newkey','rsa:2048','-nodes','-sha256','-days','1',
@@ -32,8 +33,8 @@ def run(dotnet, assembly):
             port=sock.getsockname()[1]
         cfg = {'address':'127.0.0.1','port':port,'database':str(tmp/'neos-demo.sqlite'),
                'serverPfx':str(tmp/'server.pfx'),
-               'people':[{'fingerprint':hashes[n],'actor':'DEMO-'+n,'role':role}
-                         for n,role in [('a','admin'),('b','clinical'),('reader','read')]]}
+               'people':[{'fingerprint':hashes[n],'actor':'DEMO-'+n,'role':role,'export':n=='a'}
+                         for n,role in [('a','admin'),('b','clinical'),('reader','read'),('research','research')]]}
         (tmp/'config.json').write_text(json.dumps(cfg))
         contexts={}
         for n in (*names[1:],None):
@@ -66,8 +67,8 @@ def run(dotnet, assembly):
                 print('OK Zwei Clients lesen denselben Startzustand')
                 args=dict(table='appointments',id=row['id'],rev=row['rev'])
                 with concurrent.futures.ThreadPoolExecutor(2) as pool:
-                    f1=pool.submit(call,'a','save',**args,fields=dict(fields,status='Laufend'))
-                    f2=pool.submit(call,'b','save',**args,fields=dict(fields,status='Abgesagt'))
+                    f1=pool.submit(call,'a','save',**args,operationId=str(uuid.uuid4()),fields=dict(fields,status='Laufend'))
+                    f2=pool.submit(call,'b','save',**args,operationId=str(uuid.uuid4()),fields=dict(fields,status='Abgesagt'))
                     assert sorted([f1.result()[0],f2.result()[0]])==[200,409]
                 print('OK Simultanänderung: ein Commit und ein HTTP 409')
                 synced=call('a','read',table='appointments')[1]
@@ -77,6 +78,38 @@ def run(dotnet, assembly):
                 assert call('reader','save',**args,fields=fields)[0]==403
                 assert call('b','audit')[0]==403 and call('a','audit')[0]==200
                 print('OK Schreib- und Audit-Rechte serverseitig getrennt')
+                assert call('reader','read',table='interventions')[0]==403
+                assert call('research','read',table='patients')[0]==403
+                dp=call('research','research')
+                assert dp[0]==200 and dp[1]['columns']==['Zeitraum','Interventionen','Materialeinheiten']
+                assert dp[1]['rows']==[]
+                print('OK Forschungsrolle sieht keine Einzelzeilen; kleine Fallzahlen unterdrückt')
+                assert call('b','export')[0]==403
+                assert call('a','export')[0]==200
+                assert any(row[2]=='Export erzeugt' for row in call('a','audit')[1]['rows'])
+                print('OK Exportrecht eigenständig geprüft und Export protokolliert')
+                request_id=str(uuid.uuid4())
+                new=dict(fields,start='14:00')
+                prev_count=len(call('a','read',table='appointments')[1]['rows'])
+                assert call('a','save',table='appointments',fields=new)[0]==400
+                params=dict(table='appointments',operationId=request_id,fields=new)
+                with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                    r1=pool.submit(call,'a','save',**params)
+                    r2=pool.submit(call,'a','save',**params)
+                    assert [r1.result()[0],r2.result()[0]]==[200,200]
+                assert len(call('a','read',table='appointments')[1]['rows'])==prev_count+1
+                assert call('a','save',table='appointments',operationId=request_id,fields=dict(new,start='15:00'))[0]==409
+                print('OK Wiederholung erzeugt keine Dublette; ID darf Inhalt nicht wechseln')
+
+                views=[{'table':x} for x in ('appointments','patients','interventions','areas','cases','consents','staff','types')]
+                started=time.monotonic()
+                status,payload=call('reader','views',views=views)
+                elapsed=(time.monotonic()-started)*1000
+                assert status==200 and len(payload)==8
+                assert all(not x['mayWrite'] for x in payload)
+                assert [x for x in payload if x['key']['table']=='interventions'][0]['payload'] is None
+                assert 'dob' not in [x for x in payload if x['key']['table']=='patients'][0]['payload']['columns']
+                print(f'OK Acht LAN-Ansichten in einer TLS-Anfrage ({elapsed:.1f} ms Loopback, synthetisch)')
                 try:
                     code,_=call(None,'version')
                     assert code in (401,403),code

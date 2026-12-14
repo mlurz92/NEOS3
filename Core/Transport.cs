@@ -14,10 +14,13 @@ public interface IData {
  DataTable Audit();
  DataTable Overlaps(DateOnly date);
  DataTable Research(DateOnly? from,DateOnly? to,string word,string include,string exclude);
+ DataTable ExportAggregate();
  int CopyWeek(DateOnly date,string template);
  void Backup(string destination);
 }
-public sealed record Request(string Op, string? Table=null,long? Id=null,long Rev=0,Dictionary<string,string?>? Fields=null,DateOnly? From=null,DateOnly? To=null,string Word="",string Include="",string Exclude="",string Template="");
+public sealed record Request(string Op, string? Table=null,long? Id=null,long Rev=0,Dictionary<string,string?>? Fields=null,DateOnly? From=null,DateOnly? To=null,string Word="",string Include="",string Exclude="",string Template="",Guid? OperationId=null,ReadKey[]? Views=null);
+public sealed record ReadKey(string Table,DateOnly? From=null,DateOnly? To=null);
+public sealed record ReadView(ReadKey Key,GridWire? Payload,bool MayWrite=false);
 public sealed record GridWire(string[] Columns, object?[][] Rows) {
  public static GridWire Pack(DataTable t)=>new(t.Columns.Cast<DataColumn>().Select(c=>c.ColumnName).ToArray(),
   t.Rows.Cast<DataRow>().Select(r=>r.ItemArray.Select(o=>o==DBNull.Value?null:o).ToArray()).ToArray());
@@ -63,15 +66,20 @@ public sealed class LanStore: IData,IDisposable {
   return new(cfg,c??throw new InvalidOperationException("Das zugewiesene NEOS-Clientzertifikat fehlt im Windows-Benutzerkonto."));
  }
  T Call<T>(Request req) {
-  try {
-   using var r=http.PostAsJsonAsync("neos/demo",req).GetAwaiter().GetResult();
-   if(r.StatusCode==HttpStatusCode.Conflict)throw new Conflict();
-   if(r.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)throw new UnauthorizedAccessException("Für diese NEOS-Aktion fehlt die Berechtigung.");
-   if(r.StatusCode==HttpStatusCode.BadRequest)throw new ArgumentException("Der Server hat die Änderung abgelehnt. Eingaben und Verknüpfungen prüfen.");
-   if(!r.IsSuccessStatusCode)throw new IOException("Der Klinikserver hat den Vorgang nicht bestätigt.");
-   return r.Content.ReadFromJsonAsync<T>().GetAwaiter().GetResult()??throw new IOException("Antwort des Klinikservers war leer.");
-  }catch(Exception e)when(e is HttpRequestException or TaskCanceledException or JsonException){
-   throw new IOException("Der Klinikserver ist nicht erreichbar oder bestätigt den Vorgang nicht. Vor erneutem Speichern den aktuellen Stand prüfen.",e);
+  // Retrying a mutation is safe only with the exact same operation identifier and body.
+  if(req.Op is "save" or "delete" or "copyweek")req=req with{OperationId=Guid.NewGuid()};
+  int attempts=req.OperationId.HasValue?2:1;
+  for(int i=0;;i++){
+   try {
+    using var r=http.PostAsJsonAsync("neos/demo",req).GetAwaiter().GetResult();
+    if(r.StatusCode==HttpStatusCode.Conflict)throw new Conflict();
+    if(r.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)throw new UnauthorizedAccessException("Für diese NEOS-Aktion fehlt die Berechtigung.");
+    if(r.StatusCode==HttpStatusCode.BadRequest)throw new ArgumentException("Der Server hat die Änderung abgelehnt. Eingaben und Verknüpfungen prüfen.");
+    if(!r.IsSuccessStatusCode)throw new IOException("Der Klinikserver hat den Vorgang nicht bestätigt.");
+    return r.Content.ReadFromJsonAsync<T>().GetAwaiter().GetResult()??throw new IOException("Antwort des Klinikservers war leer.");
+   }catch(Exception e)when(e is HttpRequestException or TaskCanceledException or JsonException){
+    if(i+1==attempts)throw new IOException("Der Klinikserver ist nicht erreichbar oder bestätigt den Vorgang nicht. Vor erneutem Speichern den aktuellen Stand prüfen.",e);
+   }
   }
  }
  public long Version()=>Call<long>(new("version"));
@@ -81,6 +89,8 @@ public sealed class LanStore: IData,IDisposable {
  public DataTable Audit()=>Call<GridWire>(new("audit")).Unpack();
  public DataTable Overlaps(DateOnly date)=>Call<GridWire>(new("overlaps",From:date)).Unpack();
  public DataTable Research(DateOnly? from,DateOnly? to,string word,string include,string exclude)=>Call<GridWire>(new("research",From:from,To:to,Word:word,Include:include,Exclude:exclude)).Unpack();
+ public DataTable ExportAggregate()=>Call<GridWire>(new("export")).Unpack();
+ public ReadView[] FetchViews(ReadKey[] keys)=>Call<ReadView[]>(new("views",Views:keys));
  public int CopyWeek(DateOnly date,string template)=>Call<int>(new("copyweek",From:date,Template:template));
  public void Backup(string destination)=>throw new InvalidOperationException("Sicherung im zentralen Betrieb wird auf dem Server durch die IT verwaltet.");
  public void Dispose(){http.Dispose();cert.Dispose();}
