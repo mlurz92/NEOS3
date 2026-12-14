@@ -25,8 +25,8 @@ internal static class Launch {
     var synthetic=new Store(Path.Combine(temp,"neos-demo.sqlite"),"DEMO-UI");
     synthetic.Initialize();synthetic.Seed();
     var w=new MainWindow(synthetic){ShowInTaskbar=false,Left=-1600};
-    w.ContentRendered+=(_,_)=>{
-     try{File.WriteAllLines(result,w.SmokeScreens());app.Shutdown(0);}
+    w.ContentRendered+=async (_,_)=>{
+     try{File.WriteAllLines(result,await w.SmokeScreens());app.Shutdown(0);}
      catch(Exception error){File.WriteAllText(result,"FAILED: "+error);app.Shutdown(2);}
     };
     return app.Run(w);
@@ -53,6 +53,7 @@ internal sealed class MainWindow:Window {
  readonly IData store; readonly LanStore? lan; readonly RemoteView? cache; int loadSerial; bool loadingRemote; bool lastLoadOkay; readonly Grid work=new(); readonly StackPanel menu=new(); readonly TextBlock feedback=new();
  readonly Guid dragSession=Guid.NewGuid(); readonly List<Button> nav=new(); readonly Dictionary<string,Choice[]> labelCache=new(); readonly Dictionary<string,Dictionary<string,string?>> drafts=new(); readonly Dictionary<string,BatchRow[]> undo=new(); int busyEdits; DateOnly day=DateOnly.FromDateTime(DateTime.Today); string section="Übersicht";
  string period="Tag", q="", state=""; long group,ward,staff,type; bool reloading, advanced; Exception? lastPaintError;
+ string? paintedSection; DispatcherOperation? pendingNavigation; int paintCount;
  static readonly string[] Modules=["Übersicht","Tagesplanung","Monatsplanung","Interventionen","Patienten","Aufklärungen","Wochenplan","Dienstplanung","Aufgaben","Auswertungen","Einstellungen"];
  static readonly string[] Symbols=["▦","▤","▥","✚","◉","✓","▧","◷","☷","▥","⚙"];
  static readonly Brush Ink=Color("#12314E"), Muted=Color("#42627B"), Deep=Color("#09253E"), Sea=Color("#115988"), Milk=Color("#EFF6FC"), Line=Color("#D4E5F4"), Paper=Brushes.White;
@@ -88,10 +89,10 @@ internal sealed class MainWindow:Window {
   if(Artwork("sidebar.png",136,136) is Image side){side.Opacity=.55;side.Margin=new(12);DockPanel.SetDock(side,Dock.Bottom);rail.Children.Add(side);}
   menu.Margin=new(9,12,9,10);rail.Children.Add(new ScrollViewer{Content=menu,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});At(root,rail,1,0);
   for(int i=0;i<Modules.Length;i++){
-   string m=Modules[i];var b=Button("   "+Symbols[i]+"     "+m,()=>{section=m;q=state="";group=ward=staff=type=0;period="Tag";Render();});
+   string m=Modules[i];var b=Button("   "+Symbols[i]+"     "+m,()=>Navigate(m));
    AutomationProperties.SetName(b,m);b.HorizontalContentAlignment=HorizontalAlignment.Left;b.Foreground=Paper;b.Background=Deep;b.BorderThickness=new(0);b.Padding=Pad(2,8);b.Margin=new(0,0,0,4);nav.Add(b);menu.Children.Add(b);
   }
-  work.Margin=new Thickness(22,16,22,12);work.RowDefinitions.Add(Auto());work.RowDefinitions.Add(Auto());work.RowDefinitions.Add(new());work.RowDefinitions.Add(Auto());At(root,work,1,1);Content=root;
+  work.Margin=new Thickness(22,16,22,12);work.ClipToBounds=true;work.RowDefinitions.Add(Auto());work.RowDefinitions.Add(Auto());work.RowDefinitions.Add(new());work.RowDefinitions.Add(Auto());At(root,work,1,1);Content=root;
   void Fit(){
    bool narrow=ActualWidth<940;
    var width=new GridLength(narrow?62:186);if(root.ColumnDefinitions[0].Width!=width)root.ColumnDefinitions[0].Width=width;
@@ -118,22 +119,64 @@ internal sealed class MainWindow:Window {
   if(lan is LanStore remote){
    var polling=new DispatcherTimer{Interval=TimeSpan.FromSeconds(8)};bool checking=false;long? seen=null;
    polling.Tick+=async (_,_)=>{
-    if(checking || busyEdits>0 || !IsActive || Keyboard.FocusedElement is TextBox or ComboBox or DatePicker)return;
+    if(checking || !CanPoll())return;
     checking=true;
-    try{long version=await Task.Run(remote.Version);if(!lastLoadOkay||!seen.HasValue||version!=seen.Value){seen=version;Render();}}
+    try{long version=await Task.Run(remote.Version);if(CanPoll()&&(!lastLoadOkay||!seen.HasValue||version!=seen.Value)){seen=version;Render();}}
     catch(Exception){feedback.Text="Testserver nicht erreichbar · keine automatische Aktualisierung.";}
     finally{checking=false;}
    };
    polling.Start();Closed+=(_,_)=>polling.Stop();
   }
  }
- internal IEnumerable<string> SmokeScreens(){
-  foreach(string target in Modules){
-   section=target;Paint();UpdateLayout();
-   if(lastPaintError is not null)throw new InvalidOperationException(target,lastPaintError);
-   if(work.Children.Count<3)throw new InvalidOperationException(target+" ohne Ansicht.");
-   yield return "OK WPF: "+target;
+ bool CanPoll()=>IsActive&&busyEdits==0&&!loadingRemote&&pendingNavigation is null
+   &&Keyboard.FocusedElement is not (TextBox or ComboBox or DatePicker)
+   &&FindAncestor<DataGridCell>(Keyboard.FocusedElement as DependencyObject)?.IsEditing!=true;
+ void UpdateNavigation(){
+  for(int i=0;i<nav.Count;i++){
+   bool active=Modules[i]==section;nav[i].Background=active?Sea:Deep;
+   nav[i].FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;
   }
+ }
+ void Navigate(string target,DateOnly? selectedDay=null){
+  if(busyEdits>0){feedback.Text="Eine Änderung wartet noch auf Speicherbestätigung.";return;}
+  if(target==section&&!selectedDay.HasValue)return;
+  if(selectedDay.HasValue)day=selectedDay.Value;
+  section=target;q=state="";group=ward=staff=type=0;period="Tag";
+  UpdateNavigation();
+  if(lan is not null){
+   // Do not display another module's dataset under the newly selected navigation entry.
+   work.Children.Clear();
+   At(work,Text(section,33,Ink,true));At(work,feedback,3);
+   feedback.Text="Aktueller Stand wird vom Klinik-Testserver geladen …";
+   Render();return;
+  }
+  // Give WPF time to show the selected navigation entry and coalesce queued clicks.
+  pendingNavigation??=Dispatcher.InvokeAsync(()=>{
+   pendingNavigation=null;Paint();
+  },DispatcherPriority.Background);
+ }
+ internal async Task<string[]> SmokeScreens(){
+  var report=new List<string>();
+  foreach(string target in Modules){
+   Navigate(target);await Dispatcher.InvokeAsync(UpdateLayout,DispatcherPriority.ContextIdle);
+   if(lastPaintError is not null)throw new InvalidOperationException(target,lastPaintError);
+   if(paintedSection!=target||work.Children.Count<3)throw new InvalidOperationException(target+" ohne Ansicht.");
+   report.Add("OK WPF: "+target);
+  }
+  var before=paintCount;
+  Navigate("Patienten");Navigate("Tagesplanung");Navigate("Aufgaben");
+  await Dispatcher.InvokeAsync(UpdateLayout,DispatcherPriority.ContextIdle);
+  if(paintCount!=before+1||paintedSection!="Aufgaben"||lastPaintError is not null)
+   throw new InvalidOperationException("Modulwechsel wurden nicht zusammengefasst.");
+  Navigate("Aufgaben");
+  await Dispatcher.InvokeAsync(UpdateLayout,DispatcherPriority.ContextIdle);
+  if(paintCount!=before+1)throw new InvalidOperationException("Erneuter Klick hat das Modul neu aufgebaut.");
+  busyEdits++;
+  try{Navigate("Patienten");if(section!="Aufgaben"||pendingNavigation is not null)
+      throw new InvalidOperationException("Modulwechsel während unverbindlicher Speicherung.");}
+  finally{busyEdits--;}
+  report.Add("OK Navigation: letzter Wechsel, derselbe Menüpunkt, laufende Speicherung");
+  return report.ToArray();
  }
  static Image? Artwork(string file,double w,double h) {
   string path=Path.Combine(AppContext.BaseDirectory,"Brand",file);
@@ -145,7 +188,7 @@ internal sealed class MainWindow:Window {
   }catch{return null;}
  }
  void Render(){
-  if(lan is null){Paint();return;}
+  if(lan is null){pendingNavigation?.Abort();pendingNavigation=null;Paint();return;}
   loadSerial++;
   if(!loadingRemote)_=LoadAndPaint();
  }
@@ -165,7 +208,7 @@ internal sealed class MainWindow:Window {
      cache.Set(snapshot);lastLoadOkay=true;Paint();
     }catch(Exception e){
      if(ticket!=loadSerial)continue;
-     lastLoadOkay=false;work.Children.Clear();
+     lastLoadOkay=false;paintedSection=null;work.Children.Clear();
      At(work,Text(section+" konnte nicht geladen werden. Keine veralteten Daten werden angezeigt. F5 versucht erneut.\n"+e.Message,15,Ink),2);
      At(work,feedback,3);feedback.Text="Kliniknetz-Test · Ansicht nicht aktualisiert";
     }
@@ -198,9 +241,10 @@ internal sealed class MainWindow:Window {
   return (keys.ToArray(),section=="Übersicht"?day:null,section=="Auswertungen");
  }
  void Paint(){
-  if(reloading)return;reloading=true;lastPaintError=null;
+  if(reloading)return;reloading=true;lastPaintError=null;paintCount++;
+   bool changingModule=paintedSection is not null&&paintedSection!=section;
   try{
-   foreach(var (b,i) in nav.Select((b,i)=>(b,i))){bool active=Modules[i]==section;b.Background=active?Sea:Deep;b.FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;}
+   UpdateNavigation();
    labelCache.Clear();work.Children.Clear();var top=new StackPanel{Margin=new(0,0,0,11)};
    top.Children.Add(Text("NEOS    /    KLINIKORGANISATION",11,Sea,true));top.Children.Add(Text(section,33,Ink,true));At(work,top);
    bool dated=section is "Übersicht" or "Tagesplanung" or "Monatsplanung" or "Wochenplan" or "Dienstplanung" or "Aufklärungen";
@@ -257,11 +301,19 @@ internal sealed class MainWindow:Window {
     _=>new Border()
    };
    At(work,view,2);
-   if(SystemParameters.ClientAreaAnimation&&view is FrameworkElement f)f.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(.91,1,TimeSpan.FromMilliseconds(135)){FillBehavior=FillBehavior.Stop});
+   if(changingModule&&IsLoaded&&SystemParameters.ClientAreaAnimation&&!SystemParameters.HighContrast&&view is FrameworkElement f){
+    var motion=new TranslateTransform();
+    var interval=TimeSpan.FromMilliseconds(145);
+    f.RenderTransform=motion;
+    motion.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(5,0,interval){
+     EasingFunction=new QuadraticEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop
+    });
+    top.BeginAnimation(OpacityProperty,new DoubleAnimation(.65,1,interval){FillBehavior=FillBehavior.Stop});
+   }
    feedback.Margin=new(0,8,0,0);feedback.Foreground=Muted;feedback.FontSize=12;
    feedback.Text=lan is not null?"Kliniknetz-Test  ·  Fiktive Daten  ·  F5 aktualisiert":"Lokaler Testbetrieb   ·   F5 aktualisiert   ·   Keine Verbindung zu Servern";
-   At(work,feedback,3);
-  }catch(Exception e){lastPaintError=e;At(work,Text(e.Message,15,Ink),2);}
+   At(work,feedback,3);paintedSection=section;
+  }catch(Exception e){lastPaintError=e;paintedSection=null;work.Children.Clear();At(work,Text(section,33,Ink,true));At(work,Text(e.Message,15,Ink),2);}
   finally{reloading=false;}
  }
  void Run(Action a){
@@ -275,10 +327,11 @@ internal sealed class MainWindow:Window {
   var stack=new StackPanel();
   var data=FilterAppointments(day,day);
   var warning=store.Overlaps(day).Rows.Count;stack.Children.Add(Box(Text(warning==0?"Keine zeitlichen Überschneidungen erkannt.":$"{warning} zeitliche Überschneidung(en) bei Personal oder Arbeitsbereich.",13,warning==0?Muted:Color("#9C3426"))));
+  var byArea=data.Rows.Cast<DataRow>().ToLookup(r=>Convert.ToInt64(r["area_id"]));
   var panels=new System.Windows.Controls.Primitives.UniformGrid{Columns=2};
   foreach(DataRow a in store.Read("areas").Rows){
    if(group!=0&&group!=Convert.ToInt64(a["id"]))continue;
-   var table=data.Clone();foreach(DataRow r in data.Rows)if(Equals(r["area_id"],a["id"]))table.ImportRow(r);
+   var table=data.Clone();foreach(DataRow r in byArea[Convert.ToInt64(a["id"])])table.ImportRow(r);
    var p=new DockPanel();var h=Text(a["name"].ToString()!,17,Sea,true);h.Margin=new(0,0,0,8);DockPanel.SetDock(h,Dock.Top);p.Children.Add(h);
    p.Children.Add(Records("appointments",day,day,table,compact:true,defaults:new(){{"area_id",a["id"].ToString()}}));
    var b=Box(p,Pad(9,8));b.Margin=new(0,0,10,10);b.Height=215;
@@ -301,7 +354,7 @@ internal sealed class MainWindow:Window {
   for(int i=0;i<7;i++)At(g,new Border{Child=Text(names[i],12,Sea,true),Padding=new(7)},0,i);
   for(int i=0;i<42;i++){
    var x=Monday(start).AddDays(i);var items=data[Iso(x)].ToArray();var p=new StackPanel();
-   void OpenDay(){day=x;section="Tagesplanung";period="Tag";Render();}
+   void OpenDay()=>Navigate("Tagesplanung",x);
    var date=Button(x.ToString("dd.MM.")+"  ·  "+items.Length,OpenDay,x==day);date.Margin=new(0,0,0,4);date.Padding=Pad(5,2);
    AutomationProperties.SetName(date,$"{x:dd.MM.yyyy}, {items.Length} geplante Termine");p.Children.Add(date);
    if(PlanningCalendar.HolidayLeipzig(x) is string holiday)p.Children.Add(Text(holiday,11,Color("#853848"),true));
@@ -349,7 +402,9 @@ internal sealed class MainWindow:Window {
   foreach(var id in tables){var tab=new TabItem{Header=Model.Get(id).Label,Tag=id};tabs.Items.Add(tab);}
   void Fill(){if(tabs.SelectedItem is TabItem t&&t.Tag is string id)t.Content=Records(id,refresh:()=>Fill());}
   tabs.SelectionChanged+=(sender,e)=>{if(e.Source==tabs)Fill();};
-  tabs.SelectedIndex=0;Fill();return tabs;
+  tabs.SelectedIndex=0;
+  if(tabs.SelectedItem is TabItem { Content: null })Fill();
+  return tabs;
  }
  UIElement Records(string name,DateOnly? from=null,DateOnly? to=null,DataTable? table=null,bool compact=false,Dictionary<string,string?>? defaults=null,Action? refresh=null){
   if(cache?.Denied(name,from,to)==true)return Box(Text("Diese Ansicht ist für das aktuelle Testkonto nicht freigegeben.",13,Muted));

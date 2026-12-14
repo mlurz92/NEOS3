@@ -17,6 +17,7 @@ $test=Start-Process (Join-Path $client 'NEOS.exe') -ArgumentList "--smoke-test `
 if (!$test.WaitForExit(45000)) { $test.Kill(); throw 'WPF-Testrun hat das Zeitlimit überschritten.' }
 if (Test-Path $testfile) { Get-Content $testfile }
 if ($test.ExitCode -ne 0 -or !((Test-Path $testfile) -and (@(Get-Content $testfile | Where-Object { $_ -like 'OK WPF:*' }).Count -eq 11))) { throw 'Windows-WPF-Prüfung nicht bestanden.' }
+if (!(Select-String -Path $testfile -Pattern '^OK Navigation:' -Quiet)) { throw 'Windows-Navigationsprüfung nicht bestanden.' }
 foreach ($folder in @($client,$server)) {
  Get-ChildItem $folder -Recurse -Filter *.pdb | Remove-Item
  if (Get-ChildItem $folder -Recurse -File | Where-Object { $_.Extension -in @('.sqlite','.sqlite3','.db','.pfx') -or $_.Name -eq 'clinic-demo.json' -or $_.DirectoryName -match '[\\/]Brand([\\/]|$)' }) { throw 'Nicht für das öffentliche Paket zugelassener Inhalt.' }
