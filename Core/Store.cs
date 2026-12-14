@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 
 namespace Neos;
-public enum Kind { Text, Number, Date, Time, Link, Choice }
+public enum Kind { Text, Number, Age, Date, Time, Link, Choice }
 public sealed record Field(string Key,string Label,Kind Kind=Kind.Text,bool Optional=false,string Extra="");
 public sealed record Sheet(string Label,string Table,Field[] Fields,string Sort);
 public sealed record Mutation(Guid Key,string Hash);
@@ -31,7 +31,9 @@ public static class Model {
  S("Wochenvorlagen","templates","name,position",T("name","Vorlage"),N("position","Pos."),T("title","Tätigkeit"),T("mo","Montag",true),T("tu","Dienstag",true),T("we","Mittwoch",true),T("th","Donnerstag",true),T("fr","Freitag",true),T("sa","Samstag",true),T("su","Sonntag",true)),
  S("Dienstplanung","shifts","day,start",D("day","Datum"),L("staff_id","Personal","staff"),C("type","Dienst","Tagdienst|Bereitschaft|Hintergrund|Abwesenheit"),U("start","Beginn"),U("end","Ende")),
  S("Aufgaben","tasks","day,priority",T("title","Aufgabe"),D("day","Fällig"),L("staff_id","Personal","staff",true),C("status","Status","Offen|In Arbeit|Erledigt"),C("priority","Priorität","Normal|Hoch|Niedrig"),T("notes","Hinweis",true)),
- S("Gespeicherte Abfragen","queries","name",T("name","Name"),D("after_day","Von",true),D("before_day","Bis",true),T("word","Suchwort",true),T("include_device","Device einschließen",true),T("exclude_device","Device ausschließen",true)),
+ S("Gespeicherte Abfragen","queries","name",T("name","Name"),D("after_day","Von",true),D("before_day","Bis",true),T("word","Suchwort",true),T("include_device","Device einschließen",true),T("exclude_device","Device ausschließen",true),
+ new("age_min","Mindestalter",Kind.Age,true),new("age_max","Höchstalter",Kind.Age,true),
+ L("study_type","Interventionsart","types",true),L("study_staff","Beteiligte Person","staff",true),L("study_role","Beteiligungsrolle","roles",true)),
  S("Arbeitsbereiche","areas","name",T("name","Bezeichnung")), S("Stationen","wards","name",T("name","Bezeichnung")),
  S("Personal","staff","name",T("name","Name")),S("Untersuchungsarten","types","name",T("name","Art")),S("Beteiligungsrollen","roles","name",T("name","Rolle")),
  S("Hersteller","makers","name",T("name","Hersteller")),S("Device-Kategorien","device_categories","name",T("name","Kategorie")),
@@ -57,7 +59,7 @@ public sealed class Store: IData {
    using var tx=c.BeginTransaction();
    using var pragma=Cmd(c,"PRAGMA user_version;",tx);
    var version=Convert.ToInt32(pragma.ExecuteScalar());
-   if(version>2)throw new InvalidOperationException("Die Datenbank stammt aus einer neueren NEOS-Version.");
+   if(version>3)throw new InvalidOperationException("Die Datenbank stammt aus einer neueren NEOS-Version.");
    void Apply(string file){
     var a=typeof(Store).Assembly;
     using var stream=a.GetManifestResourceStream(a.GetManifestResourceNames().Single(x=>x.EndsWith("."+file)))!;
@@ -66,6 +68,7 @@ public sealed class Store: IData {
    }
    if(version==0)Apply("Schema.sql");
    if(version<2)Apply("V2.sql");
+   if(version<3)Apply("V3.sql");
    tx.Commit();
  }
  int? Previous(SqliteConnection c,SqliteTransaction tx,Mutation? m) {
@@ -85,6 +88,8 @@ public sealed class Store: IData {
  public void Save(string table,long? id,long expected,IReadOnlyDictionary<string,string?> fields)=>Save(table,id,expected,fields,null);
  public void Save(string table,long? id,long expected,IReadOnlyDictionary<string,string?> fields,Mutation? mutation) {
    var s=Model.Get(table);var v=s.Fields.ToDictionary(x=>x.Key,x=>Validate(x,fields.GetValueOrDefault(x.Key)));
+   if(table=="queries"&&v["age_min"] is long lo&&v["age_max"] is long hi&&lo>hi)
+    throw new ArgumentException("Das Mindestalter liegt über dem Höchstalter.");
    if(table=="week_rows"&&DateOnly.ParseExact((string)v["monday"]!,"yyyy-MM-dd").DayOfWeek!=DayOfWeek.Monday)
      throw new ArgumentException("Eine Kalenderwoche muss an einem Montag beginnen.");
    if(table=="appointments"&&TimeOnly.ParseExact((string)v["start"]!,"HH:mm").ToTimeSpan().TotalMinutes+(long)v["minutes"]!>1440)
@@ -124,6 +129,7 @@ public sealed class Store: IData {
    if(value==""){if(f.Optional)return null;throw new ArgumentException(f.Label+" fehlt.");}
    if(value.Length>4000)throw new ArgumentException(f.Label+" ist zu lang.");
    switch(f.Kind) {
+    case Kind.Age:if(long.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out long age)&&age is >=0 and <=130)return age;break;
     case Kind.Number:case Kind.Link:
      if(long.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out long n)&&n>0)return n;break;
     case Kind.Date:
@@ -211,7 +217,13 @@ public sealed class Store: IData {
  AND (unixepoch(a.day||'T'||a.start||':00')<unixepoch(b.day||'T'||b.start||':00')+b.minutes*60)
  AND (unixepoch(b.day||'T'||b.start||':00')<unixepoch(a.day||'T'||a.start||':00')+a.minutes*60)
  """,("$d",Day(date)));
- public DataTable Research(DateOnly? from,DateOnly? to,string word,string include,string exclude)=>Select("""
+ public DataTable Research(DateOnly? from,DateOnly? to,string word,string include,string exclude,StudyFilter? filter=null){
+ filter??=new();
+ if(from>to||filter.MinAge is <0 or >130||filter.MaxAge is <0 or >130||filter.MinAge>filter.MaxAge||filter.Type is <=0||filter.Staff is <=0||filter.Role is <=0)
+  throw new ArgumentException("Ungültige Auswertungsgrenzen.");
+ return Select("""
+ WITH base AS (
+
  SELECT i.id AS 'Intervention',i.day AS 'Datum',
  CAST(strftime('%Y',i.day) AS INTEGER)-CAST(strftime('%Y',p.dob) AS INTEGER)
  -(strftime('%m-%d',i.day)<strftime('%m-%d',p.dob)) AS 'Alter',
@@ -219,11 +231,20 @@ public sealed class Store: IData {
  COALESCE((SELECT SUM(m.quantity) FROM materials m WHERE m.intervention_id=i.id AND m.status IN ('Verwendet','Implantiert')),0) AS 'Devices'
  FROM interventions i JOIN cases c ON c.id=i.case_id JOIN patients p ON p.id=c.patient_id
  WHERE ($from IS NULL OR i.day >= $from) AND ($to IS NULL OR i.day <= $to)
+ AND ($ty IS NULL OR EXISTS (SELECT 1 FROM intervention_types t WHERE t.intervention_id=i.id AND t.type_id=$ty))
+ AND (($pe IS NULL AND $ro IS NULL) OR EXISTS (
+  SELECT 1 FROM participation part WHERE part.intervention_id=i.id AND ($pe IS NULL OR part.staff_id=$pe) AND ($ro IS NULL OR part.role_id=$ro)))
+
  AND ($word='' OR instr(lower(i.indication),lower($word))>0 OR EXISTS (SELECT 1 FROM intervention_types t WHERE t.intervention_id=i.id AND instr(lower(t.type_label),lower($word))>0) OR EXISTS (SELECT 1 FROM materials m WHERE m.intervention_id=i.id AND instr(lower(m.device_label||' '||m.maker_label||' '||m.coating_label),lower($word))>0))
  AND ($inc='' OR EXISTS (SELECT 1 FROM materials m WHERE m.intervention_id=i.id AND m.status IN ('Verwendet','Implantiert') AND instr(lower(m.device_label),lower($inc))>0))
  AND ($exc='' OR NOT EXISTS (SELECT 1 FROM materials m WHERE m.intervention_id=i.id AND m.status IN ('Verwendet','Implantiert') AND instr(lower(m.device_label),lower($exc))>0))
- ORDER BY i.day DESC,i.id
- """,("$from",from.HasValue?Day(from.Value):null),("$to",to.HasValue?Day(to.Value):null),("$word",word.Trim()),("$inc",include.Trim()),("$exc",exclude.Trim()));
+ )
+ SELECT * FROM base WHERE ($min IS NULL OR "Alter" >= $min) AND ($max IS NULL OR "Alter" <= $max)
+ ORDER BY Datum DESC,Intervention
+ """,("$from",from.HasValue?Day(from.Value):null),("$to",to.HasValue?Day(to.Value):null),("$word",word.Trim()),("$inc",include.Trim()),("$exc",exclude.Trim()),
+ ("$min",filter.MinAge),("$max",filter.MaxAge),("$ty",filter.Type),("$pe",filter.Staff),("$ro",filter.Role));
+ }
+
  public int CopyWeek(DateOnly date,string template)=>CopyWeek(date,template,null);
  public int CopyWeek(DateOnly date,string template,Mutation? mutation){
    if(date.DayOfWeek!=DayOfWeek.Monday)throw new ArgumentException("Montag wählen.");

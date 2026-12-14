@@ -1,3 +1,4 @@
+using System.Text;
 using Neos;
 using System.Data;
 using System.Globalization;
@@ -58,11 +59,59 @@ try{
   using var read=new StreamReader(stream);command.CommandText=read.ReadToEnd()+" INSERT INTO patients(code,name,dob,sex) VALUES ('DEMO-MIG','Fiktive Migration','1980-01-01','unbekannt');";command.ExecuteNonQuery();
  }
  var upgraded=new Store(migrate,"DEMO-Migration");upgraded.Initialize();upgraded.Initialize();
- Must(upgraded.Read("patients").Rows[0]["code"].ToString()=="DEMO-MIG","Migration Version 1 zu 2 erhält bestehende Demo-Datensätze");
+ Must(upgraded.Read("patients").Rows[0]["code"].ToString()=="DEMO-MIG","Migration Version 1 zu 3 erhält bestehende Demo-Datensätze");
  var prior=b.Read("appointments").Rows[0];var next=Values(Model.Get("appointments"),prior);next["notes"]="NEUE ÄNDERUNG";
  var consistent=a.Views([new("patients"),new("appointments")],t=>{
   if(t=="appointments")b.Save("appointments",(long)prior["id"],(long)prior["rev"],next);
   return true;
  },false);
  Must(consistent[1].Payload!.Rows.All(r=>!r.Contains("NEUE ÄNDERUNG"))&&b.Read("appointments").Rows[0]["notes"].ToString()=="NEUE ÄNDERUNG","Lesesnapshot bleibt über parallelen Schreibzugriff konsistent");
+ var apSheet=Model.Get("appointments");
+ var existing= a.Read("appointments").Rows[0];
+ var before=existing["status"].ToString();
+ Must(GridDraft.Capture(apSheet,existing,"status",before)==null,"Unveränderte Zelle löst kein erneutes Speichern aus");
+ var change=GridDraft.Capture(apSheet,existing,"status",before=="Laufend"?"Geplant":"Laufend")!;
+ Must(change.Id is >0&&change.Revision==Convert.ToInt64(existing["rev"])&&existing["status"].ToString()==before,"Zelländerung bewahrt bestätigte Anzeige und ursprüngliche Revision");
+ var editable=new DataTable();foreach(var f in apSheet.Fields)editable.Columns.Add(f.Key,typeof(object));
+ editable.Columns.Add("id",typeof(long));editable.Columns.Add("rev",typeof(long));
+ var blank=editable.NewRow();blank["id"]=0L;blank["rev"]=0L;editable.Rows.Add(blank);
+ Must(GridDraft.Capture(apSheet,blank,"start","09:55")==null,"Unvollständige Einfügezeile sendet keinen Schreibauftrag");
+ foreach(var (f,v) in GridDraft.Values(apSheet,existing))if(v is not null)blank[f]=v;
+ Must(GridDraft.Capture(apSheet,blank,"start","09:55") is { Id:null },"Vollständige Einfügezeile erzeugt nur Anlageauftrag");
+ Must(PlanningCalendar.Move(new(2026,12,30),"Woche",1)==new DateOnly(2027,1,6),"Wochennavigation springt sieben Tage über Jahreswechsel");
+ Must(PlanningCalendar.Move(new(2027,1,31),"Monat",1)==new DateOnly(2027,2,28),"Monatsnavigation behandelt unterschiedliche Monatslängen");
+ Must(PlanningCalendar.HolidayLeipzig(new(2027,3,26))=="Karfreitag"&&PlanningCalendar.HolidayLeipzig(new(2027,11,17))=="Buß- und Bettag"&&PlanningCalendar.HolidayLeipzig(new(2027,3,28)) is null,"Ostertermine und Leipziger Feiertage");
+ var fives=PlanningCalendar.Filter(a.Read("appointments"),a.Read("cases"),a.Read("patients"),new("FIKTIVER FALL A",1,"",1,1,1));
+ Must(fives.Rows.Count>=1&&fives.Rows.Cast<DataRow>().All(row=>Convert.ToInt64(row["case_id"])==1),"Suchbegriffe und fünf Planungsfilter kombinierbar");
+ Must(PlanningCalendar.Filter(a.Read("appointments"),a.Read("cases"),a.Read("patients"),new("Fiktiver",2,"",1,1,1)).Rows.Count==0,"Nicht passende Klinikfilter werden nicht ignoriert");
+ var clinical=a.Research(now,now,"","Muster","",new StudyFilter(age,age,1,1,1));
+ Must(clinical.Rows.Count==1,"Alters-, Device-, Typ- und Beteiligungsfilter bestehen im selben Ergebnis");
+ Must(a.Research(now,now,"","","",new StudyFilter(age+1,null)).Rows.Count==0,"Altersgrenze filtert am Interventionsdatum");
+ a.Save("participation",null,0,new Dictionary<string,string?>{{"intervention_id","1"},{"staff_id","2"},{"role_id","2"}});
+ Must(a.Research(now,now,"","","",new StudyFilter(null,null,1,1,2)).Rows.Count==0,"Person und Rolle müssen zur gleichen Beteiligung gehören");
+ Must(a.Research(now,now,"","","",new StudyFilter(null,null,1,2,2)).Rows.Count==1,"Passende Rolle der zweiten Person gefunden");
+ Reject<ArgumentException>(()=>a.Research(now,now,"","","",new StudyFilter(75,63)),"Widersprüchliche Altersgrenzen abgewiesen");
+ a.Save("queries",null,0,new Dictionary<string,string?>{{"name","DEMO Fachfilter"},{"age_min","0"},{"age_max","100"},{"study_type","1"},{"study_staff","2"},{"study_role","2"}});
+ Must(Convert.ToInt64(a.Read("queries").Rows[0]["age_min"])==0&&Convert.ToInt64(a.Read("queries").Rows[0]["study_role"])==2,"Fachfilter einschließlich Alter null Jahre werden dauerhaft gespeichert");
+ var demoExport=new DataTable();
+ demoExport.Columns.Add("Zeitraum",typeof(string));demoExport.Columns.Add("Interventionen",typeof(long));demoExport.Columns.Add("Materialeinheiten",typeof(long));
+ for(int y=2000;y<2036;y++)demoExport.Rows.Add(y.ToString(CultureInfo.InvariantCulture),5L,14L);
+ var sample=Environment.GetEnvironmentVariable("NEOS_CHECK_EXPORT_DIR");
+ foreach(var (fmt,ext,sig) in new[]{(ExportFormat.Excel,"xlsx","PK"),(ExportFormat.Pdf,"pdf","%PDF"),(ExportFormat.Csv,"csv","")}) {
+  using var m=new MemoryStream();TabularExports.Write(m,demoExport,fmt);
+  Must(Encoding.Latin1.GetString(m.ToArray()).StartsWith(sig),$"{fmt} Dateisignatur");
+  if(fmt==ExportFormat.Excel){
+   m.Position=0;using var z=new System.IO.Compression.ZipArchive(m);
+   using var input=z.GetEntry("xl/worksheets/sheet1.xml")!.Open();
+   var xml=System.Xml.Linq.XDocument.Load(input);var ns=xml.Root!.Name.Namespace;
+   Must(xml.Descendants(ns+"row").Count()==37&&!xml.Descendants(ns+"f").Any(),"XLSX hat numerische Daten, keine Formeln und enthält alle Zeilen");
+  }
+  if(fmt==ExportFormat.Pdf)Must(Encoding.Latin1.GetString(m.ToArray()).Contains("/Count 2"),"PDF paginiert 36 Datenzeilen ohne Abschneiden");
+  if(sample is not null){Directory.CreateDirectory(sample);TabularExports.WriteNew(Path.Combine(sample,"NEOS-Test-Jahresaggregate."+ext),demoExport,fmt);}
+ }
+ var invalid=demoExport.Clone();invalid.Rows.Add("2027",4L,9L);
+ Reject<InvalidDataException>(()=>TabularExports.Write(Stream.Null,invalid,ExportFormat.Excel),"Export verweigert Kleingruppen auch im Dateiformat");
+ var raw=demoExport.Copy();raw.Columns.Add("Indikation");Reject<InvalidDataException>(()=>TabularExports.Write(Stream.Null,raw,ExportFormat.Pdf),"Export verweigert Tabellen mit nicht autorisierten Zusatzspalten");
+ var used=Path.Combine(folder,"protected.csv");File.WriteAllText(used,"Original");
+ Reject<IOException>(()=>TabularExports.WriteNew(used,demoExport,ExportFormat.Csv),"Export überschreibt keine vorhandene Datei");
 }finally{Directory.Delete(folder,true);}

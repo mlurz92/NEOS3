@@ -16,7 +16,7 @@ Die Desktopansicht enthält elf bedienbare Funktionsbereiche. Geräte, Beteiligu
 - Branding-Dateien werden mit Freigabe als separater privater Paket-Input unter `Brand/logo.png`, `Brand/header.png`, `Brand/sidebar.png` bereitgestellt. Ohne diese nutzt der Client die Textmarke. Keine Referenz-Screenshots oder Datenbanken im Repository.
 
 ## Noch offen
-Kein vollumfänglicher Abnahmestand des Pflichtenhefts. Noch ausstehend: Excel-artige Zellbearbeitung, vollständige Filter- und Reportlogik, konfigurierbare Datenfelder, XLSX-/PDF-Export, pseudonymisierte Forschungsfreigaben, automatisierte Backups und Wiederherstellung per Oberfläche, Update-Installer, klinisches Rollen-/Rechtekonzept, belastbare Datenverschlüsselung im Ruhezustand und Windows-Abnahmetest inklusive DPI und Klinik-Firewall. Die geplante Mehrbenutzer-Absicherung muss unabhängig geprüft werden. Der lokale Test verarbeitet keine Daten ohne die aktiven Datei- und Gerätezugriffsrechte des Windows-Benutzers, ist aber keine Schutzlösung für personenbezogene Daten.
+Kein vollumfänglicher Abnahmestand des Pflichtenhefts. Noch ausstehend: vollständiger Excel-artiger Bedienumfang, vollständige Filter- und Reportlogik, konfigurierbare Datenfelder, weitere berechtigungsgesteuerte XLSX-/PDF-Exporte, pseudonymisierte Forschungsfreigaben, automatisierte Backups und Wiederherstellung per Oberfläche, Update-Installer, klinisches Rollen-/Rechtekonzept, belastbare Datenverschlüsselung im Ruhezustand und Windows-Abnahmetest inklusive DPI und Klinik-Firewall. Die geplante Mehrbenutzer-Absicherung muss unabhängig geprüft werden. Der lokale Test verarbeitet keine Daten ohne die aktiven Datei- und Gerätezugriffsrechte des Windows-Benutzers, ist aber keine Schutzlösung für personenbezogene Daten.
 
 Das Datenbankschema wird als SQL-Quelle mitgeliefert. Dateien, Zertifikate, Schlüssel und Zugangsdaten gehören nicht ins öffentliche Repository.
 
@@ -25,3 +25,6 @@ Das Datenbankschema wird als SQL-Quelle mitgeliefert. Dateien, Zertifikate, Schl
 - Geringere Datenfreigabe für Planung/Lesen und Forschung; Exportrecht separat und nur für Jahresaggregate.
 - Authentifizierte verschlüsselte Testdatensicherung mit geprüfter Wiederherstellung; Live-Datenbankverschlüsselung bleibt Betreiberanforderung.
 - Die [Freigabeprüfung und offenen Abnahmen](docs/FREIGABEPRUEFUNG.md) sind Teil des Stands. Die Änderungen sind keine Freigabe für echte Patientendaten.
+
+## Version 0.3.0 · Arbeitsabläufe
+Native Zellbearbeitung mit Einfügezeile, direkt zugängliche Monatsplanung, einklappbare Planungsfilter, gespeicherte fachliche Auswertungsfilter und XLSX-/PDF-/CSV-Ausgabe freigegebener **Jahresaggregate**. Zum Test bitte client- und serverseitig denselben Versionsstand verwenden. Der [Pflichtenheft-Abgleich für 0.3.0](docs/PFLICHTENHEFT-ABGLEICH-0.3.md) beschreibt den Umfang und verbleibende Punkte.
