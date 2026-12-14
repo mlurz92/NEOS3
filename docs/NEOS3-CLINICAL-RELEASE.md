@@ -20,3 +20,9 @@ Der klinische Auslieferungsweg ist getrennt von GitHubs geschützter **Test-CI**
 4. Signaturen, Freigaben und Nachweise bleiben beim Betreiber, nicht als öffentliche Release-Assets. Der öffentliche Release enthält nur die zwei signierten Programm-Pakete und deren Prüfsummenliste.
 
 Die Tests mit fiktiven Dateien belegen ablehnendes Verhalten bei abweichenden Bytes, falschem Commit, Testprofil, unsicherem Archivinhalt oder offenen Nachweisen. Sie ersetzen weder einen positiven Klinik-Nachweis noch eine echte Authenticode-Signierung.
+
+## Aussagegrenze der Lastprobe
+
+`dotnet run --project PeerLoadChecks -c Release -- 10` erzeugt 20 getrennte synthetische Journale und eine Schleife aus gegenseitig registrierten mTLS-Verbindungen. Zehn parallel geplante Schreibaufgaben erzeugen insgesamt fünf Vorgänge pro Sekunde. Eine Instanz wird getrennt, auf geschlossenem Port geprüft, später erneut geöffnet und muss alle fehlenden Einträge genau einmal nachziehen. Geprüft werden sowohl die Menge signierter Operationen als auch die wirksamen Datensatzköpfe gegen eine vom Journal unabhängige Erwartung. Das JSON-Protokoll enthält Schreiblatenz (p95 und Maximum), Menge, Konvergenzzeiten und Arbeitsspeicher-Spitze des Testprozesses.
+
+Die Dauer kann für eine freiwillige Laborprobe auf bis zu 1.800 Sekunden gesetzt werden. Der CI-Kurztest läuft als **ein** Prozess auf einem Windows-/Linux-Runner mit separaten Journalen und Loopback. Er belegt weder 20 klinische Arbeitsplätze, die 30-Minuten-Referenzlast im Kliniknetz noch den 72-Stunden-Stabilitätsnachweis oder die Bedienbarkeit aller Fachmodule unter Last.

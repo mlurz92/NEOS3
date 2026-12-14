@@ -222,7 +222,8 @@
     {
       "id": "P40",
       "expected": "Referenzlast und 72-Stunden-Stabilität",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Kurzprobe: 20 getrennte fiktive Journale, zehn Schreibaufgaben, geprüfte Konvergenz und Wiederaufnahme nach Trennung. Nur Loopback; kein 30-Minuten-Referenzlasttest oder 72-Stunden-Klinikbetrieb."
     },
     {
       "id": "P41",
