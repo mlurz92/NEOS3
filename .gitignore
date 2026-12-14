@@ -1,0 +1,13 @@
+bin/
+obj/
+out/
+Testdaten/
+clinic-demo.json
+server-demo.json
+**/Brand/*
+!**/Brand/README.md
+*.pfx
+*.pem
+*.key
+*.sqlite*
+*.zip
