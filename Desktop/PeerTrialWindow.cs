@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Windows;
 using System.Windows.Automation;
@@ -57,7 +58,15 @@ internal sealed class PeerTrialWindow : Window {
   foreach(var button in new[]{offline,reload,save,peer}){button.Padding=new(9,6,9,6);controls.Children.Add(button);}
   body.Children.Add(controls);outcome.Margin=new(0,12,0,0);body.Children.Add(outcome);
   Content=new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
-  offline.Click+=(_,_)=>{acknowledged=true;RefreshControls();};
+  offline.Click+=(_,_)=>{
+   // Reconcile transitions before acknowledging. If the last rendered state was
+   // online, RefreshControls must clear the old acknowledgement first, not the new one.
+   RefreshControls();
+   if(!closing&&demo.Local.LastCompletedRound is not null&&!Reachable()){
+    acknowledged=true;
+    RefreshControls();
+   }
+  };
   reload.Click+=(_,_)=>Track(LoadDraft);
   save.Click+=(_,_)=>Track(SaveDraft);
   peer.Click+=(_,_)=>Track(TogglePeer);
@@ -205,7 +214,7 @@ internal sealed class PeerTrialWindow : Window {
   if(draft.Text!="DEMO ältere Eingabe"||demo.LocalState().Heads.Single().Value!="DEMO neuer Remote-Stand")
    throw new InvalidOperationException("Älterer Entwurf überschreibt Remote-Stand.");
   await demo.StopPeer();
-  await Until(()=>!Reachable()&&!busy);
+  await Until(()=>!Reachable()&&!busy&&offline.Visibility==Visibility.Visible);
   offline.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
   reload.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
   await Until(()=>save.IsEnabled&&draft.Text=="DEMO neuer Remote-Stand");
@@ -227,9 +236,12 @@ internal sealed class PeerTrialWindow : Window {
           "OK Peer-WPF: ausgewählte Konfliktvariante als neue Operation repliziert",
           "OK Peer-WPF: alle Aufgaben und Ports geschlossen"];
  }
- static async Task Until(Func<bool> ready){
+ static async Task Until(Func<bool> ready,[CallerArgumentExpression(nameof(ready))] string check=""){
   using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(18));
-  while(!ready())await Task.Delay(50,limit.Token);
+  try{while(!ready())await Task.Delay(50,limit.Token);}
+  catch(OperationCanceledException e) when(limit.IsCancellationRequested){
+   throw new TimeoutException("Bedingung im WPF-Test nicht erreicht: "+check,e);
+  }
  }
 }
 
