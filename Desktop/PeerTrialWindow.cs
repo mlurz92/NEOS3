@@ -185,8 +185,9 @@ internal sealed class PeerTrialWindow : Window {
  }
 
  async Task<string[]> Smoke(){
-  await Until(()=>demo.Local.LastCompletedRound is not null&&!busy);
-  if(save.IsEnabled||offline.Visibility!=Visibility.Visible)throw new InvalidOperationException("Offline-Grenze fehlt.");
+  await demo.Local.FirstRound.WaitAsync(TimeSpan.FromSeconds(15));
+  await Until(()=>!busy&&offline.Visibility==Visibility.Visible);
+  if(save.IsEnabled)throw new InvalidOperationException("Offline-Grenze fehlt.");
   offline.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
   await Until(()=>save.IsEnabled);
   draft.Text="DEMO lokal erfasst";
