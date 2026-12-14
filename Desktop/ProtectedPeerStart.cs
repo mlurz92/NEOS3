@@ -1,5 +1,10 @@
 #if NEOS_CIPHER
 using System.IO;
+using System.Diagnostics;
+using System.Security.Principal;
+using System.Windows.Input;
+using System.Windows.Threading;
+using Microsoft.Win32;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -14,10 +19,12 @@ namespace Neos.Desktop;
 internal static class ProtectedPeerStart {
  const string TestDomain="neos3-protected-synthetic-v1";
  internal sealed record Profile(string Domain,Guid Network,string TlsCertificate,string AuthorCertificate,int Port,
-     LocalPeerRuntime.Peer[] Registered,DeviceGrant[] DeviceGrants,string? BindAddress=null);
- private sealed record Session(Journal Journal,LocalPeerRuntime Runtime,PeerModuleData Data,ECDsa Author,
+     LocalPeerRuntime.Peer[] Registered,DeviceGrant[] DeviceGrants,string? BindAddress=null,
+     SignedPeerRole? UserRole=null,byte[]? ItAnchor=null,byte[]? SecurityAnchor=null,long MinimumRoleEpoch=0);
+ private sealed record Session(Journal Journal,LocalPeerRuntime Runtime,AuthorizedPeerData Data,ECDsa Author,
      X509Certificate2 SigningCertificate,X509Certificate2 TlsCertificate):IAsyncDisposable {
     public async ValueTask DisposeAsync(){
+     Data.Session.End();
      try{await Runtime.DisposeAsync().ConfigureAwait(false);}
      finally{Journal.Dispose();Author.Dispose();SigningCertificate.Dispose();TlsCertificate.Dispose();}
     }
@@ -46,15 +53,22 @@ internal static class ProtectedPeerStart {
       if(round.AllConfiguredHorizonsReached){ShowModuleWindow(session);return;}
       notice.Text="Kein vollständiger Abgleich mit den konfigurierten Test-Peers. Der lokale Stand ist verschlüsselt, aber nur für fiktive Daten.";
       proceed.Visibility=Visibility.Visible;
-      proceed.Click+=(_,_)=>ShowModuleWindow(session);
+      proceed.Click+=(_,_)=>{
+       try{ShowModuleWindow(session);}
+       catch(Exception){session.Data.Session.End();proceed.Visibility=Visibility.Collapsed;
+        notice.Text="Das geschützte Testfenster konnte nicht geöffnet werden. Bitte NEOS neu starten.";}
+      };
      }catch(OperationCanceledException) when(cancellation.IsCancellationRequested){}
      catch(Exception){
-      notice.Text="Geschützter Teststart gesperrt. Profil, Windows-Zertifikate, Schlüssel und Peer-Journal müssen gemeinsam bereitgestellt sein. Es wurde kein Ersatz-Datenbestand geöffnet.";
+      notice.Text="Geschützter Teststart gesperrt. Profil, Windows-Zertifikate, Rollenfreigaben, Schlüssel und Peer-Journal müssen gemeinsam bereitgestellt sein. Es wurde kein Ersatz-Datenbestand geöffnet.";
      }
     };
     void ShowModuleWindow(Session session){
      if(handingOver||cancellation.IsCancellationRequested)return;
+     if(!session.Data.Session.IsActive){proceed.Visibility=Visibility.Collapsed;notice.Text="Sitzung abgelaufen. NEOS erneut starten.";return;}
+
      var window=new MainWindow(session.Data,session.Runtime){Title="NEOS3 · Geschützter Peer-Test · Fiktive Daten"};
+     ProtectWindowSession(app,window,session.Data.Session);
      window.Closed+=(_,_)=>app.Shutdown();
      handingOver=true;
      app.MainWindow=window;
@@ -71,7 +85,39 @@ internal static class ProtectedPeerStart {
     }
  }
 
- internal static int Smoke(string report){
+ private static void ProtectWindowSession(Application app,Window window,PeerRoleSession role){
+    long lastInput=Stopwatch.GetTimestamp();
+    var timer=new DispatcherTimer(DispatcherPriority.Send){Interval=TimeSpan.FromSeconds(1)};
+    var input=InputManager.Current;
+    bool locking=false;
+    void CloseProtected(){
+     role.End();
+     if(locking)return;
+     locking=true;timer.Stop();
+     try{foreach(Window item in app.Windows.Cast<Window>().ToArray())item.Hide();}
+     finally{app.Shutdown();}
+    }
+    void ResetActivity(object sender,PreProcessInputEventArgs e){
+     if(e.StagingItem.Input is KeyEventArgs {IsDown:true} or MouseButtonEventArgs {ButtonState:MouseButtonState.Pressed})
+      lastInput=Stopwatch.GetTimestamp();
+    }
+    void SessionChanged(object sender,SessionSwitchEventArgs e){
+     if(e.Reason is not (SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff or
+       SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect))return;
+     role.End();_ = window.Dispatcher.BeginInvoke(DispatcherPriority.Send,new Action(CloseProtected));
+    }
+    timer.Tick+=(_,_)=>{
+     if(!role.IsActive||Stopwatch.GetElapsedTime(lastInput)>=TimeSpan.FromMinutes(10))CloseProtected();
+    };
+    SystemEvents.SessionSwitch+=SessionChanged;
+    input.PreProcessInput+=ResetActivity;
+    window.Closed+=(_,_)=>{
+     role.End();timer.Stop();input.PreProcessInput-=ResetActivity;SystemEvents.SessionSwitch-=SessionChanged;
+    };
+    timer.Start();
+ }
+
+ internal static int Smoke(Application app,string report){
     string root=Path.Combine(Path.GetTempPath(),"neos3-protected-start-"+Guid.NewGuid().ToString("N"));
     var lines=new List<string>();
     Directory.CreateDirectory(root);
@@ -89,11 +135,36 @@ internal static class ProtectedPeerStart {
      using var tls=TestCertificate(new CertificateRequest("CN=NEOS Protected Test TLS",tlsRsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1));
      int port=17000+RandomNumberGenerator.GetInt32(40000);
      DeviceGrant[] grants=[new(author.ExportSubjectPublicKeyInfo(),true,true,true)];
-     var profile=new Profile(TestDomain,network,Pin(tls),Pin(signer),port,[],grants,"127.0.0.1");
-     var clean=JsonSerializer.SerializeToUtf8Bytes(profile);
-     try{File.WriteAllBytes(Path.Combine(root,"activation.dpapi"),
-        ProtectedData.Protect(clean,"NEOS3-protected-peer-profile-v1"u8.ToArray(),DataProtectionScope.CurrentUser));}
-     finally{CryptographicOperations.ZeroMemory(clean);}
+     using var it=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+     using var security=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+     var now=DateTimeOffset.UtcNow;
+     var role=new PeerRoleDocument(PeerRoleSession.SyntheticDomain,network,Protocol.Identity(author),WindowsSid(),
+       1,now.AddMinutes(-1),now.AddMinutes(15),[new("tasks",PeerPermission.Read|PeerPermission.Create)],PeerSpecial.Aggregate);
+     SignedPeerRole Sign(PeerRoleDocument p){
+       var body=JsonSerializer.SerializeToUtf8Bytes(p);
+       return new(body,it.SignData(body,HashAlgorithmName.SHA256),security.SignData(body,HashAlgorithmName.SHA256));
+     }
+     var profile=new Profile(TestDomain,network,Pin(tls),Pin(signer),port,[],grants,"127.0.0.1",
+       Sign(role),it.ExportSubjectPublicKeyInfo(),security.ExportSubjectPublicKeyInfo(),1);
+     void SaveProfile(Profile p){
+       var clean=JsonSerializer.SerializeToUtf8Bytes(p);
+       try{File.WriteAllBytes(Path.Combine(root,"activation.dpapi"),
+           ProtectedData.Protect(clean,"NEOS3-protected-peer-profile-v1"u8.ToArray(),DataProtectionScope.CurrentUser));}
+       finally{CryptographicOperations.ZeroMemory(clean);}
+     }
+     X509Certificate2 FixtureCertificate(string pin){
+       var bytes=(pin==Pin(signer)?signer:tls).Export(X509ContentType.Pkcs12);
+       try{return X509CertificateLoader.LoadPkcs12(bytes,"",X509KeyStorageFlags.UserKeySet);}
+       finally{CryptographicOperations.ZeroMemory(bytes);}
+     }
+     SaveProfile(profile with {UserRole=Sign(role with {Sid="S-1-5-7"})});
+     try{
+       Open(root,FixtureCertificate);
+       throw new InvalidOperationException("Nicht passendes Windows-Konto hat den Test gestartet.");
+     }catch(UnauthorizedAccessException){
+       lines.Add("OK Geschützter Start: falsches Windows-Konto vor Datenbankzugriff abgewiesen");
+     }
+     SaveProfile(profile);
      string keyPath=Path.Combine(root,"peer.key.dpapi");
      WindowsPeerKey.Generate(keyPath,network);
      byte[] dbKey=WindowsPeerKey.Read(keyPath,network);
@@ -107,16 +178,10 @@ internal static class ProtectedPeerStart {
       using var seeded=Journal.OpenEncrypted(Path.Combine(root,"peer.sqlite"),network,grants,dbKey);
       LegacyMigration.ApplyApprovedArchive(seeded,author,plan,archive,archiveKey);
      }finally{CryptographicOperations.ZeroMemory(dbKey);CryptographicOperations.ZeroMemory(archiveKey);}
-     var session=Open(root,pin=>{
-      // The fixture uses an in-memory generated certificate as its source; the
-      // resulting CurrentUser key is not made exportable or exported again.
-      var bytes=(pin==Pin(signer)?signer:tls).Export(X509ContentType.Pkcs12);
-      try{return X509CertificateLoader.LoadPkcs12(bytes,"",X509KeyStorageFlags.UserKeySet);}
-      finally{CryptographicOperations.ZeroMemory(bytes);}
-     });
+     var session=Open(root,FixtureCertificate);
      try{
       var first=session.Runtime.FirstRound.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
-      if(first.AllConfiguredHorizonsReached||session.Data.Read("patients").Rows.Count<1)
+      if(first.AllConfiguredHorizonsReached||session.Data.Read("tasks").Rows.Count<1)
        throw new InvalidOperationException("Geschützter Offline-Start meldet falschen Stand.");
       lines.Add("OK Geschützter Start: gültiger Windows-Umschlag und verschlüsselte Fachreplik geöffnet");
       lines.Add("OK Geschützter Start: fehlende Gegenstellen bleiben als Teilstand erkennbar");
@@ -125,6 +190,27 @@ internal static class ProtectedPeerStart {
       if(!session.Data.Read("tasks").Rows.Cast<System.Data.DataRow>().Any(r=>Equals(r["title"],"DEMO verschlüsselt gespeichert")))
        throw new InvalidOperationException("Geschützter Fachschreibpfad ist nicht lesbar.");
       lines.Add("OK Geschützter Start: Fachänderung mit Windows-Geräteschlüssel im Journal gespeichert");
+      try{session.Data.Read("patients");throw new InvalidOperationException("Patienten ohne Leserecht sichtbar.");}
+      catch(UnauthorizedAccessException){lines.Add("OK Geschützter Start: Patientenansicht ohne Rollenrecht gesperrt");}
+      var window=new MainWindow(session.Data,session.Runtime){ShowInTaskbar=false,Left=-1600};
+      ProtectWindowSession(app,window,session.Data.Session);
+      Exception? uiFailure=null;
+      bool checkedScreens=false;
+      window.ContentRendered+=async (_,_)=>{
+       try{
+        await window.CheckRoleScreens();
+        checkedScreens=true;
+        lines.Add("OK Geschützter Start: Aufgaben, gesperrte Patienten und reine Aggregate nativ geprüft");
+        session.Data.Session.End();
+       }catch(Exception e){uiFailure=e;app.Shutdown(2);}
+      };
+      int result=app.Run(window);
+      if(result!=0||uiFailure is not null||!checkedScreens||window.IsVisible)
+       throw new InvalidOperationException("Geschützte Rollenansicht oder Schließen beim Sitzungsende nicht bestätigt.",uiFailure);
+      lines.Add("OK Geschützter Start: beendete Sitzung blendet die Windows-Ansicht aus");
+      try{session.Data.Read("tasks");throw new InvalidOperationException("Sitzungsende wurde ignoriert.");}
+      catch(UnauthorizedAccessException){lines.Add("OK Geschützter Start: Sitzungsende sperrt Fachzugriff");}
+
      }finally{session.DisposeAsync().AsTask().GetAwaiter().GetResult();}
      File.WriteAllLines(report,lines);return 0;
     }catch(Exception e){File.WriteAllText(report,"FAILED: "+e);return 2;}
@@ -134,36 +220,44 @@ internal static class ProtectedPeerStart {
  private static X509Certificate2 TestCertificate(CertificateRequest request)=>
     request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-3),DateTimeOffset.UtcNow.AddHours(2));
 
+ private static string WindowsSid(){
+    using var identity=WindowsIdentity.GetCurrent();
+    return identity.User?.Value??throw new AuthenticationException("Windows-Identität fehlt.");
+ }
+
  private static Session Open(string root,Func<string,X509Certificate2> certificates){
     string activation=ProtectedLocalPath.FileAt(Path.Combine(root,"activation.dpapi"));
     var profile=ReadProfile(activation);
     if(profile.Domain!=TestDomain||profile.Network==Guid.Empty||profile.Port is <1024 or >65535
        ||profile.Registered is null||profile.DeviceGrants is not {Length:>0 and <=20}
+       ||profile.UserRole is null||profile.ItAnchor is null||profile.SecurityAnchor is null||profile.MinimumRoleEpoch<1
        ||!Finger(profile.TlsCertificate)||!Finger(profile.AuthorCertificate)||
        string.Equals(profile.TlsCertificate,profile.AuthorCertificate,StringComparison.Ordinal))
      throw new AuthenticationException("Ungültiges geschütztes Testprofil.");
-    X509Certificate2? signing=null,tls=null;ECDsa? author=null;Journal? journal=null;LocalPeerRuntime? runtime=null;
+    X509Certificate2? signing=null,tls=null;ECDsa? author=null;Journal? journal=null;LocalPeerRuntime? runtime=null;PeerRoleSession? role=null;
     try{
      signing=certificates(profile.AuthorCertificate);
      tls=certificates(profile.TlsCertificate);
      if (Pin(signing)!=profile.AuthorCertificate||Pin(tls)!=profile.TlsCertificate)
       throw new AuthenticationException("Zertifikatsfingerabdruck weicht von der lokalen Konfiguration ab.");
      author=signing.GetECDsaPrivateKey()??throw new AuthenticationException("Kein lokaler Signaturschlüssel.");
-     if(!profile.DeviceGrants.Any(g=>g.CanWrite&&g.PublicKey is not null&&
+     if(!profile.DeviceGrants.Any(g=>g is not null&&g.PublicKey is not null&&
         g.PublicKey.AsSpan().SequenceEqual(author.ExportSubjectPublicKeyInfo())))
       throw new AuthenticationException("Lokaler Autor fehlt in der Gerätefreigabe.");
+     role=PeerRoleSession.Verify(profile.UserRole,profile.ItAnchor,profile.SecurityAnchor,profile.Network,
+         Protocol.Identity(author),WindowsSid(),profile.MinimumRoleEpoch);
      string database=Path.Combine(root,"peer.sqlite");
      byte[] key=WindowsPeerKey.Read(Path.Combine(root,"peer.key.dpapi"),profile.Network);
      try{journal=Journal.OpenEncrypted(database,profile.Network,profile.DeviceGrants,key,requireExisting:true);}
      finally{CryptographicOperations.ZeroMemory(key);}
-     var data=new PeerModuleData(journal,author,"DEMO geschützter Test");
+     var data=new AuthorizedPeerData(journal,author,role);
      // Refuse to show an unverified bootstrap, an empty standby, or a projected conflict.
-     _=data.Read("patients");
+     data.ValidateProjection();
      runtime=new LocalPeerRuntime(profile.Port,journal,tls,profile.Registered,bindAddress:profile.BindAddress);
      return new(journal,runtime,data,author,signing,tls);
     }catch{
      try{runtime?.DisposeAsync().AsTask().GetAwaiter().GetResult();}
-     finally{journal?.Dispose();author?.Dispose();signing?.Dispose();tls?.Dispose();}
+     finally{role?.End();journal?.Dispose();author?.Dispose();signing?.Dispose();tls?.Dispose();}
      throw;
     }
  }

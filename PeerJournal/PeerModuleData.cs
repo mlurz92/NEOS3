@@ -15,7 +15,7 @@ namespace Neos.PeerJournal;
 
 /// <summary>Synthetic relational peer adapter. Holds only a disposable in-memory SQL projection;
 /// authoritative mutations are signed and published once to the peer journal.</summary>
-public sealed class PeerModuleData(Journal journal,ECDsa device,string actor):IData {
+public sealed class PeerModuleData(Journal journal,ECDsa device,string actor,Action? beforeCommit=null):IData {
     public long Revision()=>journal.CurrentSequence();
     public DataTable Read(string table,DateOnly? from=null,DateOnly? to=null)=>ReadOnly(s=>s.Read(table,from,to));
     public DataTable Audit()=>ReadOnly(s=>s.Audit());
@@ -35,6 +35,8 @@ public sealed class PeerModuleData(Journal journal,ECDsa device,string actor):ID
         Change(table,s=>{s.Delete(table,id,expected);return true;});
     }
     public int CopyWeek(DateOnly date,string template)=>Change("week_rows",s=>s.CopyWeek(date,template));
+    internal void ValidateProjection(){using var projection=new Projection(journal,actor);}
+    internal DataTable ReadAggregate()=>ReadOnly(s=>s.Aggregate());
     public DataTable ExportAggregate()=>Change("audit",s=>s.ExportAggregate());
     public void Backup(string destination)=>throw new InvalidOperationException("Die relationale Sicht ist kein vollständiges Peer-Backup.");
 
@@ -66,7 +68,7 @@ public sealed class PeerModuleData(Journal journal,ECDsa device,string actor):ID
         }
         // The entire delta, including audit, enters one SQLite transaction in the journal,
         // never as several silently committed subsets.
-        if(edits.Count>0) journal.PublishAt(device,view.Sequence,edits.ToArray());
+        if(edits.Count>0)journal.PublishAt(device,view.Sequence,beforeCommit,edits.ToArray());
         return outcome;
     }
 

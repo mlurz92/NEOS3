@@ -86,6 +86,7 @@ try{
     foreach(var item in Entries(b))a.Receive(item.Change);
     Check(!pa.Read("tasks").Rows.Cast<DataRow>().Any(r=>Equals(r["title"],"DEMO modulübergreifend")),"Löschung ist auf der Gegenstelle sichtbar");
 
+    VerifyRoles(a,ka,network);
     var independent=pa.Read("areas").Rows[0];
     pa.Save("areas",Id(independent),Id(independent,"rev"),Fields(("name","DEMO Bereich A")));
     pb.Save("areas",Id(independent),Id(independent,"rev"),Fields(("name","DEMO Bereich B")));
@@ -114,4 +115,70 @@ static void Check(bool good,string message){
 static void Throws<T>(Action action,string message) where T:Exception{
     try{action();}catch(T){Console.WriteLine("OK "+message);return;}
     throw new InvalidOperationException(message);
+}
+
+static void VerifyRoles(Journal journal,ECDsa device,Guid network){
+    using var it=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    using var security=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    byte[] first=it.ExportSubjectPublicKeyInfo(),second=security.ExportSubjectPublicKeyInfo();
+    const string sid="S-1-5-21-1001-1002-1003-1004";
+    string deviceId=Protocol.Identity(device);
+    DateTimeOffset now=DateTimeOffset.UtcNow;
+    var doc=new PeerRoleDocument("neos3-synthetic-role-v1",network,deviceId,sid,3,now.AddMinutes(-1),now.AddMinutes(6),
+        [new("tasks",PeerPermission.Read|PeerPermission.Create),new("consents",PeerPermission.Read|PeerPermission.Update)],
+        PeerSpecial.Aggregate);
+    SignedPeerRole Sign(PeerRoleDocument p){
+        byte[] body=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(p);
+        return new(body,it.SignData(body,HashAlgorithmName.SHA256),security.SignData(body,HashAlgorithmName.SHA256));
+    }
+    var signed=Sign(doc);
+    PeerRoleSession Open(SignedPeerRole p,Guid? net=null,string? id=null,string? user=null,byte[]? anchor2=null)
+      =>PeerRoleSession.Verify(p,first,anchor2??second,net??network,id??deviceId,user??sid,3);
+    Throws<UnauthorizedAccessException>(()=>Open(signed,user:"S-1-5-21-1001-1002-1003-1005"),"Anderes Windows-Konto abgewiesen");
+    Throws<UnauthorizedAccessException>(()=>Open(signed,net:Guid.NewGuid()),"Netzübergreifende Rolle abgewiesen");
+    Throws<UnauthorizedAccessException>(()=>Open(signed,id:new string('A',64)),"Gerätewechsel ohne Rollenfreigabe abgewiesen");
+    Throws<UnauthorizedAccessException>(()=>Open(signed,anchor2:first),"Ein einzelner Schlüssel kann keine zweite Freigabe ersetzen");
+    var broken=signed.Payload.ToArray();broken[^2]^=1;
+    Throws<UnauthorizedAccessException>(()=>Open(signed with {Payload=broken}),"Manipulierter Rolleninhalt abgewiesen");
+    Throws<UnauthorizedAccessException>(()=>Open(Sign(doc with {Epoch=2})),"Unterhalb der bereitgestellten Mindestepoche kein Start");
+    Throws<UnauthorizedAccessException>(()=>Open(Sign(doc with {Expires=now.AddDays(31)})),"Richtlinie mit mehr als 30 Tagen Gültigkeit abgewiesen");
+    Throws<UnauthorizedAccessException>(()=>Open(Sign(doc with {Issued=now.AddDays(-2),Expires=now.AddMinutes(-1)})),"Abgelaufenes Rollenprofil öffnet keine Sitzung");
+    Throws<UnauthorizedAccessException>(()=>Open(Sign(doc with {Tables=[new("*",PeerPermission.Read)]})),"Keine impliziten Platzhalterrechte");
+    var session=Open(signed);var data=new AuthorizedPeerData(journal,device,session);
+    var baseline=Entries(journal).Count;
+    Throws<UnauthorizedAccessException>(()=>data.Read("patients"),"Ohne explizites Leserecht keine Patientenansicht");
+    Throws<UnauthorizedAccessException>(()=>data.Audit(),"Aggregatrolle verleiht kein Audit-Leserecht");
+    Throws<UnauthorizedAccessException>(()=>data.Research(null,null,"","",""),"Aggregatrolle verleiht keine Einzelzeilen");
+    Throws<UnauthorizedAccessException>(()=>data.ExportAggregate(),"Aggregat ansehen ist kein Exportrecht");
+    Throws<UnauthorizedAccessException>(()=>data.Backup("not-a-backup.sqlite"),"Fachrolle verleiht keinen Sicherungszugriff");
+    Check(data.AggregateView().Columns.Cast<DataColumn>().Select(c=>c.ColumnName)
+        .SequenceEqual(new[]{"Zeitraum","Interventionen","Materialeinheiten"}),"Nur aggregierte Ausgabespalten");
+    Check(Entries(journal).Count==baseline,"Abgewiesene Aktionen und reine Anzeige hinterlassen keine Fachänderung");
+    var staffId=Id(new PeerModuleData(journal,device,"Fixture").Read("staff").Rows[0]);
+    Throws<UnauthorizedAccessException>(()=>data.Save("tasks",null,0,Fields(("staff_id",N(staffId)))),
+        "Zuordnung zu einer Tabelle ohne Leserecht ist nicht zulässig");
+    data.Save("tasks",null,0,Fields(("title","DEMO Rollenbindung"),("day","2030-01-08"),("status","Offen"),("priority","Normal")));
+    var row=data.Read("tasks").Rows.Cast<DataRow>().Single(r=>Equals(r["title"],"DEMO Rollenbindung"));
+    Throws<UnauthorizedAccessException>(()=>data.Save("tasks",Id(row),Id(row,"rev"),Fields(("notes","Nicht erlaubt"))),"Anlegen verleiht kein Änderungsrecht");
+    Throws<UnauthorizedAccessException>(()=>data.SaveBatch("tasks",[new(Id(row),Id(row,"rev"),new(){{"notes","Nicht erlaubt"}})]),"Masseneingabe kann Änderungsrecht nicht umgehen");
+    Throws<UnauthorizedAccessException>(()=>data.Delete("tasks",Id(row),Id(row,"rev")),"Anlegen verleiht kein Löschrecht");
+    var consent=data.Read("consents").Rows[0];
+    Throws<UnauthorizedAccessException>(()=>data.Save("consents",Id(consent),Id(consent,"rev"),Fields(("status","Aufgeklärt"))),"Freigaberelevanter Aufklärungsstatus im Teilbetrieb blockiert");
+    Check(new PeerModuleData(journal,device,"Fixture").Audit().Rows.Cast<DataRow>().Any(r=>Equals(r["actor"],sid)&&Equals(r["entity"],"tasks")),
+        "Audit verwendet die signiert gebundene Windows-Identität");
+    session.End();
+    Throws<UnauthorizedAccessException>(()=>data.Read("tasks"),"Beendete Sitzung bricht auch direkte Fachaufrufe ab");
+    var beforeRollback=Entries(journal).Count;
+    var stoppedAtCommit=new PeerModuleData(journal,device,"Fixture",
+        ()=>throw new UnauthorizedAccessException("Rolle unmittelbar vor dem Commit beendet."));
+    Throws<UnauthorizedAccessException>(()=>stoppedAtCommit.Save("tasks",null,0,
+       Fields(("title","DEMO gestoppter Commit"),("day","2030-01-08"),("status","Offen"),("priority","Normal"))),
+       "Entzogene Berechtigung vor Commit lehnt Änderung ab");
+    Check(Entries(journal).Count==beforeRollback&&!stoppedAtCommit.Read("tasks").Rows.Cast<DataRow>()
+       .Any(r=>Equals(r["title"],"DEMO gestoppter Commit")),"Abbruch rollt Fachdaten und Audit gemeinsam zurück");
+    var near=DateTimeOffset.UtcNow;
+    var expiring=Open(Sign(doc with {Issued=near.AddMinutes(-1),Expires=near.AddSeconds(2)}));
+    var expiredData=new AuthorizedPeerData(journal,device,expiring);
+    Check(SpinWait.SpinUntil(()=>!expiring.IsActive,TimeSpan.FromSeconds(5)),"Eine bereits geöffnete Sitzung läuft automatisch ab");
+    Throws<UnauthorizedAccessException>(()=>expiredData.Read("tasks"),"Nach Ablauf keine bereits erlaubte Tabelle mehr lesbar");
 }

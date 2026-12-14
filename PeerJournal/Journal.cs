@@ -135,8 +135,8 @@ public sealed class Journal : IDisposable {
         tx.Commit();
         return new(sequence,unsettled,records.Select(x=>new RecordState(x.Key,x.Value.ToArray())).ToArray(),genesis.ToArray());
     }
-    public ImportResult Publish(ECDsa key, params RecordEdit[] edits)=>PublishAt(key,null,edits);
-    internal ImportResult PublishAt(ECDsa key,long? sequence, params RecordEdit[] edits) {
+    public ImportResult Publish(ECDsa key, params RecordEdit[] edits)=>PublishAt(key,null,null,edits);
+    internal ImportResult PublishAt(ECDsa key,long? sequence,Action? authorizeCommit,params RecordEdit[] edits) {
         var signed = Protocol.Sign(network, key, edits);
         var body = Protocol.Verify(signed, network, trust);
         using var c = Open();
@@ -157,6 +157,7 @@ public sealed class Journal : IDisposable {
         }
         var result = Insert(c, tx, signed, body);
         if (result.State != Receipt.Applied) throw new InvalidDataException("Lokale Änderung konnte nicht vollständig angewandt werden.");
+        authorizeCommit?.Invoke();
         tx.Commit();
         return result;
     }
