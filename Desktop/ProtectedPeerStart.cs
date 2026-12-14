@@ -107,23 +107,32 @@ internal static class ProtectedPeerStart {
       using var seeded=Journal.OpenEncrypted(Path.Combine(root,"peer.sqlite"),network,grants,dbKey);
       LegacyMigration.ApplyApprovedArchive(seeded,author,plan,archive,archiveKey);
      }finally{CryptographicOperations.ZeroMemory(dbKey);CryptographicOperations.ZeroMemory(archiveKey);}
-     var session=Open(root,pin=>X509CertificateLoader.LoadPkcs12((pin==Pin(signer)?signer:tls).Export(X509ContentType.Pkcs12),"",X509KeyStorageFlags.UserKeySet));
+     var session=Open(root,pin=>{
+      // The fixture uses an in-memory generated certificate as its source; the
+      // resulting CurrentUser key is not made exportable or exported again.
+      var bytes=(pin==Pin(signer)?signer:tls).Export(X509ContentType.Pkcs12);
+      try{return X509CertificateLoader.LoadPkcs12(bytes,"",X509KeyStorageFlags.UserKeySet);}
+      finally{CryptographicOperations.ZeroMemory(bytes);}
+     });
      try{
       var first=session.Runtime.FirstRound.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
       if(first.AllConfiguredHorizonsReached||session.Data.Read("patients").Rows.Count<1)
        throw new InvalidOperationException("Geschützter Offline-Start meldet falschen Stand.");
       lines.Add("OK Geschützter Start: gültiger Windows-Umschlag und verschlüsselte Fachreplik geöffnet");
       lines.Add("OK Geschützter Start: fehlende Gegenstellen bleiben als Teilstand erkennbar");
+      session.Data.Save("tasks",null,0,new Dictionary<string,string?>{
+       ["title"]="DEMO verschlüsselt gespeichert",["day"]="2030-01-07",["status"]="Offen",["priority"]="Normal"});
+      if(!session.Data.Read("tasks").Rows.Cast<System.Data.DataRow>().Any(r=>Equals(r["title"],"DEMO verschlüsselt gespeichert")))
+       throw new InvalidOperationException("Geschützter Fachschreibpfad ist nicht lesbar.");
+      lines.Add("OK Geschützter Start: Fachänderung mit Windows-Geräteschlüssel im Journal gespeichert");
      }finally{session.DisposeAsync().AsTask().GetAwaiter().GetResult();}
      File.WriteAllLines(report,lines);return 0;
     }catch(Exception e){File.WriteAllText(report,"FAILED: "+e);return 2;}
     finally{Directory.Delete(root,true);}
  }
  private static string Pin(X509Certificate2 cert)=>cert.GetCertHashString(HashAlgorithmName.SHA256);
- private static X509Certificate2 TestCertificate(CertificateRequest request){
-    using var generated=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-3),DateTimeOffset.UtcNow.AddHours(2));
-    return X509CertificateLoader.LoadPkcs12(generated.Export(X509ContentType.Pkcs12),"",X509KeyStorageFlags.UserKeySet);
- }
+ private static X509Certificate2 TestCertificate(CertificateRequest request)=>
+    request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-3),DateTimeOffset.UtcNow.AddHours(2));
 
  private static Session Open(string root,Func<string,X509Certificate2> certificates){
     string activation=ProtectedLocalPath.FileAt(Path.Combine(root,"activation.dpapi"));
