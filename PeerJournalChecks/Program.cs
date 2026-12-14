@@ -93,6 +93,18 @@ try {
     d.Receive(mergeB);d.Receive(directA);d.Receive(mergeA);d.Receive(initOtherWire);d.Receive(directB);
     Assert(a.Inspect(other).IsConflict && a.Inspect(other).Heads.SequenceEqual(d.Inspect(other).Heads),
         "Konkurrierende Konfliktauflösungen werden ebenfalls als Konflikt erhalten");
+    var wide = Guid.NewGuid();
+    var origin = a.Publish(ka,new RecordEdit(wide,[],"DEMO breite Änderung"));
+    for (int i=0;i<Protocol.MaxParents+1;i++)
+        a.Receive(Protocol.Sign(network,kb,[new(wide,[origin.Operation],"DEMO Zweig "+i)]));
+    var allHeads = a.Inspect(wide).Heads;
+    Assert(allHeads.Length==Protocol.MaxParents+1,"Breiter Konflikt bewahrt sämtliche Köpfe");
+    a.Publish(ka,new RecordEdit(wide,allHeads.Take(Protocol.MaxParents).Select(h=>h.Operation).ToArray(),"DEMO Teilentscheidung",true));
+    var residual = a.Inspect(wide).Heads;
+    Assert(residual.Length==2&&residual.Any(h=>h.Operation==allHeads[^1].Operation),
+        "Begrenzte Teilauflösung entfernt keinen unbeteiligten Konfliktkopf");
+    a.Publish(ka,new RecordEdit(wide,residual.Select(h=>h.Operation).ToArray(),"DEMO endgültige Entscheidung",true));
+    Assert(!a.Inspect(wide).IsConflict,"Konflikte über dem Paketlimit bleiben vollständig auflösbar");
     var x = Node("tls-a");var y = Node("tls-b");
     using var t1 = TestCertificate();using var t2 = TestCertificate();using var unknown = TestCertificate();
     Guid uid = Guid.NewGuid();

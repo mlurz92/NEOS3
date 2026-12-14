@@ -63,7 +63,13 @@ public sealed class Journal {
         using var tx = c.BeginTransaction();
         foreach (var edit in body.Edits) {
             var current = Heads(c, tx, edit.RecordId).Select(h => h.Operation).ToArray();
-            if (!current.SequenceEqual(edit.Parents)) throw new JournalConflict();
+            // Very wide conflicts may exceed the signed-packet parent limit. Resolve
+            // an explicit subset, preserving every other head. Ordinary edits still
+            // require the exact head set observed locally.
+            bool boundedPartialResolution = edit.IsResolution && current.Length > Protocol.MaxParents &&
+                edit.Parents.Length == Protocol.MaxParents &&
+                edit.Parents.All(p => Array.BinarySearch(current, p, StringComparer.Ordinal) >= 0);
+            if (!current.SequenceEqual(edit.Parents) && !boundedPartialResolution) throw new JournalConflict();            if (!current.SequenceEqual(edit.Parents)) throw new JournalConflict();
         }
         var result = Insert(c, tx, signed, body);
         if (result.State != Receipt.Applied) throw new InvalidDataException("Lokale Änderung konnte nicht vollständig angewandt werden.");
