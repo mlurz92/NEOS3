@@ -135,6 +135,7 @@ try {
     await Rejected(x,y,t1,t2,LoopbackLink.Pin(t2),badPin);
     Console.WriteLine("OK Abweichender Ziel-Fingerprint wird abgewiesen");
     await RunLifecycle(Node,ka,kb);
+    await RunAddressedMesh(Node,ka,kb);
 
 } finally { Directory.Delete(root, true); }
 
@@ -273,4 +274,40 @@ static int[] AllocatePorts(int count) {
         foreach(var socket in sockets)socket.Start();
         return sockets.Select(x=>((IPEndPoint)x.LocalEndpoint).Port).ToArray();
     } finally {foreach(var socket in sockets)socket.Stop();}
+}
+
+static async Task RunAddressedMesh(Func<string,Journal> make,ECDsa ka,ECDsa kb) {
+    var ports=AllocatePorts(2);
+    using var a=make("addressed-a"); using var b=make("addressed-b");
+    using var ta=TestCertificate(); using var tb=TestCertificate();
+    var pa=LoopbackLink.Pin(ta);var pb=LoopbackLink.Pin(tb);
+    Expect<ArgumentException>(()=>{_ = new LocalPeerRuntime(ports[0],a,ta,[new(pb,ports[1],"8.8.8.8")],
+        bindAddress:"192.168.10.2");},"Öffentliche Gegenstelle abgewiesen, bevor ein Socket öffnet");
+    Expect<ArgumentException>(()=>{_ = new LocalPeerRuntime(ports[0],a,ta,[new(pb,ports[1],"192.168.10.3")],
+        bindAddress:"0.0.0.0");},"Wildcard-Bindung abgewiesen");
+    Expect<ArgumentException>(()=>{_ = new LocalPeerRuntime(ports[0],a,ta,[new(pb,ports[1],"127.0.0.1")],
+        bindAddress:"192.168.10.2");},"LAN und Loopback lassen sich nicht vermischen");
+    Expect<ArgumentException>(()=>{_ = new LocalPeerRuntime(ports[0],a,ta,[new(pb,ports[1],"localhost")],
+        bindAddress:"127.0.0.1");},"DNS-Namen werden nicht aufgelöst");
+    Expect<ArgumentException>(()=>{_ = new LocalPeerRuntime(ports[0],a,ta,[new(pb,ports[1],"127.1")],
+        bindAddress:"127.0.0.1");},"Nur kanonische IP-Adressen sind zulässig");
+    var idA=Guid.NewGuid();var idB=Guid.NewGuid();
+    a.Publish(ka,new RecordEdit(idA,[],"DEMO Adressprofil A"));
+    b.Publish(kb,new RecordEdit(idB,[],"DEMO Adressprofil B"));
+    if(!OperatingSystem.IsLinux()) {
+        await using var ar=new LocalPeerRuntime(ports[0],a,ta,[new(pb,ports[1],"127.0.0.1")],bindAddress:"127.0.0.1");
+        await using var br=new LocalPeerRuntime(ports[1],b,tb,[new(pa,ports[0],"127.0.0.1")],bindAddress:"127.0.0.1");
+        await Until(()=>a.Inspect(idB).Heads.Length==1&&b.Inspect(idA).Heads.Length==1,TimeSpan.FromSeconds(20));
+        Console.WriteLine("OK Explizite IPv4-Bindung und registrierte Gegenstelle übertragen beide Journalstände");
+    } else {
+        await using var ar=new LocalPeerRuntime(ports[0],a,ta,[new(pb,ports[0],"127.0.0.2")],bindAddress:"127.0.0.1");
+        await using(var wrong=new LocalPeerRuntime(ports[0],b,tb,[new(pa,ports[0],"127.0.0.1")],bindAddress:"127.0.0.3")) {
+            var rejected=await wrong.FirstRound.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert(rejected.Peers.Single().Contact==LocalPeerRuntime.Contact.Rejected&&b.Inspect(idA).Heads.Length==0,
+                "Gültiges Zertifikat von nicht eingetragener Quelladresse erhält kein Journal");
+        }
+        await using var br=new LocalPeerRuntime(ports[0],b,tb,[new(pa,ports[0],"127.0.0.1")],bindAddress:"127.0.0.2");
+        await Until(()=>a.Inspect(idB).Heads.Length==1&&b.Inspect(idA).Heads.Length==1,TimeSpan.FromSeconds(20));
+        Console.WriteLine("OK Adressgebundene Kommunikation auf zwei verschiedenen lokalen IPs");
+    }
 }

@@ -9,7 +9,7 @@ using System.Text.Json;
 
 namespace Neos.PeerJournal;
 
-// Test transport is intentionally locked to loopback. It is not a hospital-network service.
+// Public fixture methods remain loopback-only; addressed sessions are internal to the enrolled runtime.
 public static class LoopbackLink {
     private const int PageSize = 4;
     private const int MaxFrame = 400 * 1024;
@@ -21,23 +21,38 @@ public static class LoopbackLink {
     public static string Pin(X509Certificate certificate) => Convert.ToHexString(SHA256.HashData(certificate.GetRawCertData()));
 
     // Caller owns the listener lifetime. No background service or external rendezvous.
-    public static async Task ServeOneAsync(TcpListener listener, Journal local, X509Certificate2 certificate,
+    public static Task ServeOneAsync(TcpListener listener, Journal local, X509Certificate2 certificate,
         IReadOnlyCollection<string> allowedDialers, CancellationToken cancellationToken) {
         EnsureLoopback((IPEndPoint)listener.LocalEndpoint);
-        ValidateLocal(certificate);
         var allowed = allowedDialers.ToHashSet(StringComparer.Ordinal);
         if (allowed.Count == 0 || allowed.Any(pin => !Protocol.IsHash(pin))) throw new ArgumentException("Ungültige Zertifikatsliste.");
+        return ServeCoreAsync(listener,local,certificate,IPAddress.IsLoopback,(_,pin)=>allowed.Contains(pin),cancellationToken);
+    }
+
+    internal static Task ServeRegisteredAsync(TcpListener listener,Journal local,X509Certificate2 certificate,
+        IReadOnlyDictionary<string,IPAddress> allowed,CancellationToken cancellationToken) =>
+        ServeCoreAsync(listener,local,certificate,address=>allowed.Values.Contains(address),
+            (address,pin)=>allowed.TryGetValue(pin,out var expected)&&expected.Equals(address),cancellationToken);
+
+    private static async Task ServeCoreAsync(TcpListener listener,Journal local,X509Certificate2 certificate,
+        Func<IPAddress,bool> addressAllowed,Func<IPAddress,string,bool> peerAllowed,CancellationToken cancellationToken) {
+        ValidateLocal(certificate);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(TimeSpan.FromSeconds(15));
         var token = limit.Token;
         using var client = await listener.AcceptTcpClientAsync(token);
-        using var tls = new SslStream(client.GetStream(), false, (_, remote, _, _) => IsAllowed(remote, allowed.Contains));
+        if (client.Client.RemoteEndPoint is not IPEndPoint remoteEndpoint || !addressAllowed(remoteEndpoint.Address))
+            throw new AuthenticationException("Quelladresse nicht eingetragen.");
+        bool Match(string pin)=>peerAllowed(remoteEndpoint.Address,pin);
+        using var tls = new SslStream(client.GetStream(), false, (_, remote, _, _) => IsAllowed(remote, Match));
         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
-            ServerCertificate = certificate,
+            ServerCertificateContext = SslStreamCertificateContext.Create(certificate,null,offline:true),
             ClientCertificateRequired = true,
+            CertificateChainPolicy = PinnedLeafPolicy(),
+            AllowTlsResume = false,
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
         }, token);
-        if (!IsAllowed(tls.RemoteCertificate, allowed.Contains)) throw new AuthenticationException("Gegenzertifikat nicht registriert.");
+        if (!IsAllowed(tls.RemoteCertificate, Match)) throw new AuthenticationException("Gegenzertifikat nicht registriert.");
         var request = await ReadAsync<Query>(tls, token);
         if (request.Version != Protocol.Version || request.Network != local.Network || request.After < 0 ||
             request.Horizon < request.After || !ValidAnchor(request.After,request.Anchor,request.Prefix))
@@ -50,9 +65,18 @@ public static class LoopbackLink {
         PullCursor cursor, CancellationToken cancellationToken) =>
         (await PullPageAsync(source,local,certificate,cursor,null,cancellationToken)).Cursor;
 
-    public static async Task<PullPage> PullPageAsync(IPEndPoint source, Journal local, X509Certificate2 certificate,
+    public static Task<PullPage> PullPageAsync(IPEndPoint source, Journal local, X509Certificate2 certificate,
         PullCursor cursor,long? horizon,CancellationToken cancellationToken) {
         EnsureLoopback(source);
+        return PullCoreAsync(source,null,local,certificate,cursor,horizon,cancellationToken);
+    }
+
+    internal static Task<PullPage> PullRegisteredPageAsync(IPEndPoint source,IPAddress bind,Journal local,X509Certificate2 certificate,
+        PullCursor cursor,long? horizon,CancellationToken cancellationToken) =>
+        PullCoreAsync(source,bind,local,certificate,cursor,horizon,cancellationToken);
+
+    private static async Task<PullPage> PullCoreAsync(IPEndPoint source,IPAddress? bind,Journal local,X509Certificate2 certificate,
+        PullCursor cursor,long? horizon,CancellationToken cancellationToken) {
         ValidateLocal(certificate);
         if (!Protocol.IsHash(cursor.SourceCertificate) || cursor.Sequence < 0 || horizon < cursor.Sequence || !ValidAnchor(cursor.Sequence,cursor.Anchor,cursor.Prefix)) throw new ArgumentException("Ungültiger Übertragungsstand.");
         bool Match(string pin) => string.Equals(cursor.SourceCertificate, pin, StringComparison.Ordinal);
@@ -60,10 +84,13 @@ public static class LoopbackLink {
         limit.CancelAfter(TimeSpan.FromSeconds(15));
         var token = limit.Token;
         using var client = new TcpClient(source.AddressFamily);
+        if(bind is not null) client.Client.Bind(new IPEndPoint(bind,0));
         await client.ConnectAsync(source, token);
         using var tls = new SslStream(client.GetStream(), false, (_, remote, _, _) => IsAllowed(remote, Match));
         await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {
-            TargetHost = "localhost",
+            TargetHost = source.Address.ToString(),
+            CertificateChainPolicy = PinnedLeafPolicy(),
+            AllowTlsResume = false,
             ClientCertificates = new X509CertificateCollection { certificate },
             LocalCertificateSelectionCallback = (_, _, _, _, _) => certificate,
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
@@ -90,6 +117,11 @@ public static class LoopbackLink {
             throw new InvalidDataException("Ungültiger Prüfnachweis für die Übertragungsposition.");
         return new(cursor with { Sequence = next, Anchor = anchor, Prefix=reply.Prefix },reply.Horizon,reply.Complete,reply.Restart);
     }
+
+    private static X509ChainPolicy PinnedLeafPolicy()=>new() {
+        DisableCertificateDownloads=true,
+        RevocationMode=X509RevocationMode.NoCheck
+    };
 
     private static bool IsAllowed(X509Certificate? remote, Func<string,bool> allow) {
         if (remote is null || !allow(Pin(remote))) return false;

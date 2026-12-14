@@ -14,7 +14,7 @@ namespace Neos.Desktop;
 internal static class ProtectedPeerStart {
  const string TestDomain="neos3-protected-synthetic-v1";
  internal sealed record Profile(string Domain,Guid Network,string TlsCertificate,string AuthorCertificate,int Port,
-     LocalPeerRuntime.Peer[] Registered,DeviceGrant[] DeviceGrants);
+     LocalPeerRuntime.Peer[] Registered,DeviceGrant[] DeviceGrants,string? BindAddress=null);
  private sealed record Session(Journal Journal,LocalPeerRuntime Runtime,PeerModuleData Data,ECDsa Author,
      X509Certificate2 SigningCertificate,X509Certificate2 TlsCertificate):IAsyncDisposable {
     public async ValueTask DisposeAsync(){
@@ -89,7 +89,7 @@ internal static class ProtectedPeerStart {
      using var tls=TestCertificate(new CertificateRequest("CN=NEOS Protected Test TLS",tlsRsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1));
      int port=17000+RandomNumberGenerator.GetInt32(40000);
      DeviceGrant[] grants=[new(author.ExportSubjectPublicKeyInfo(),true,true,true)];
-     var profile=new Profile(TestDomain,network,Pin(tls),Pin(signer),port,[],grants);
+     var profile=new Profile(TestDomain,network,Pin(tls),Pin(signer),port,[],grants,"127.0.0.1");
      var clean=JsonSerializer.SerializeToUtf8Bytes(profile);
      try{File.WriteAllBytes(Path.Combine(root,"activation.dpapi"),
         ProtectedData.Protect(clean,"NEOS3-protected-peer-profile-v1"u8.ToArray(),DataProtectionScope.CurrentUser));}
@@ -146,6 +146,8 @@ internal static class ProtectedPeerStart {
     try{
      signing=certificates(profile.AuthorCertificate);
      tls=certificates(profile.TlsCertificate);
+     if (Pin(signing)!=profile.AuthorCertificate||Pin(tls)!=profile.TlsCertificate)
+      throw new AuthenticationException("Zertifikatsfingerabdruck weicht von der lokalen Konfiguration ab.");
      author=signing.GetECDsaPrivateKey()??throw new AuthenticationException("Kein lokaler Signaturschlüssel.");
      if(!profile.DeviceGrants.Any(g=>g.CanWrite&&g.PublicKey is not null&&
         g.PublicKey.AsSpan().SequenceEqual(author.ExportSubjectPublicKeyInfo())))
@@ -157,7 +159,7 @@ internal static class ProtectedPeerStart {
      var data=new PeerModuleData(journal,author,"DEMO geschützter Test");
      // Refuse to show an unverified bootstrap, an empty standby, or a projected conflict.
      _=data.Read("patients");
-     runtime=new LocalPeerRuntime(profile.Port,journal,tls,profile.Registered);
+     runtime=new LocalPeerRuntime(profile.Port,journal,tls,profile.Registered,bindAddress:profile.BindAddress);
      return new(journal,runtime,data,author,signing,tls);
     }catch{
      try{runtime?.DisposeAsync().AsTask().GetAwaiter().GetResult();}

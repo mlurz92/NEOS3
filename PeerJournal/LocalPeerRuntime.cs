@@ -8,10 +8,11 @@ using System.Text.Json;
 
 namespace Neos.PeerJournal;
 
-// In-process loopback fixture for the approved-client lifecycle. Not a WPF or LAN integration.
+// Application-owned runtime. No discovery, service, DNS, external relay or wildcard listener.
 public sealed class LocalPeerRuntime : IAsyncDisposable {
     public enum Contact { NotChecked, HorizonReached, Unreachable, TimedOut, Rejected, Incomplete }
-    public sealed record Peer(string CertificatePin,int Port);
+    public sealed record Peer(string CertificatePin,int Port,string? Address=null);
+    private sealed record RegisteredPeer(string CertificatePin,IPEndPoint Endpoint);
     public sealed record PeerResult(string CertificatePin,Contact Contact,long? Horizon);
     public sealed record Round(DateTimeOffset CompletedAt,Journal.Unsettled Unsettled,IReadOnlyList<PeerResult> Peers) {
         public bool AllConfiguredHorizonsReached => Peers.Count>0 && Unsettled.Pending==0 && Unsettled.Quarantined==0 && Peers.All(p=>p.Contact==Contact.HorizonReached);
@@ -19,8 +20,9 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
     private readonly TcpListener listener;
     private readonly Journal journal;
     private readonly X509Certificate2 certificate;
-    private readonly Peer[] peers;
-    private readonly string[] allowed;
+    private readonly RegisteredPeer[] peers;
+    private readonly Dictionary<string,IPAddress> allowed;
+    private readonly IPAddress bind;
     private readonly CancellationTokenSource lifetime=new();
     private readonly ConcurrentDictionary<string,LoopbackLink.PullCursor> cursors=new(StringComparer.Ordinal);
     private readonly TaskCompletionSource<Round> first=new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -35,7 +37,7 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
     public Task Completion => Task.WhenAll(returning,reception);
 
     public LocalPeerRuntime(int port,Journal journal,X509Certificate2 certificate,IEnumerable<Peer> registered,
-        TimeSpan? period=null) {
+        TimeSpan? period=null,string? bindAddress=null) {
         if (port is <1024 or >65535) throw new ArgumentOutOfRangeException(nameof(port));
         this.period=period??TimeSpan.FromSeconds(2);
         if (this.period<TimeSpan.FromMilliseconds(50)||this.period>TimeSpan.FromMinutes(1))
@@ -45,25 +47,35 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
         var now=DateTime.UtcNow;
         if (!certificate.HasPrivateKey||now<certificate.NotBefore.ToUniversalTime()||now>certificate.NotAfter.ToUniversalTime())
             throw new AuthenticationException("Ungültiges lokales Testzertifikat.");
-        peers=registered.Take(21).ToArray();
-        if (peers.Length>20||peers.Any(p=>p.Port<1024||p.Port>65535||p.Port==port||
-            !Protocol.IsHash(p.CertificatePin)||p.CertificatePin==self)||
-            peers.Select(p=>p.CertificatePin).Distinct(StringComparer.Ordinal).Count()!=peers.Length||
-            peers.Select(p=>p.Port).Distinct().Count()!=peers.Length)
-            throw new ArgumentException("Ungültige Test-Peerliste.");
-        allowed=peers.Select(p=>p.CertificatePin).ToArray();
+        bind=bindAddress is null ? IPAddress.Loopback : PeerAddress.Parse(bindAddress);
+        var entries=registered.Take(21).ToArray();
+        if (entries.Length>20) throw new ArgumentException("Zu viele eingetragene Peers.");
+        if (entries.Any(p=>p is null||p.Port is <1024 or >65535||!Protocol.IsHash(p.CertificatePin)||p.CertificatePin==self))
+            throw new ArgumentException("Ungültige Peerliste.");
+        peers=entries.Select(p=>{
+            var address=p.Address is null && bindAddress is null ? IPAddress.Loopback :
+                PeerAddress.Parse(p.Address??throw new ArgumentException("Die Gegenstelle benötigt eine exakte Adresse."));
+            if (bindAddress is null && !address.Equals(IPAddress.Loopback) ||
+                IPAddress.IsLoopback(address)!=IPAddress.IsLoopback(bind) || address.Equals(bind) && p.Port==port)
+                throw new ArgumentException("Ungültige Gegenstelle für diese Bindung.");
+            return new RegisteredPeer(p.CertificatePin,new IPEndPoint(address,p.Port));
+        }).ToArray();
+        if (peers.Select(p=>p.CertificatePin).Distinct(StringComparer.Ordinal).Count()!=peers.Length ||
+            peers.Select(p=>p.Endpoint).Distinct().Count()!=peers.Length)
+            throw new ArgumentException("Doppelter Fingerabdruck oder Endpunkt.");
+        allowed=peers.ToDictionary(p=>p.CertificatePin,p=>p.Endpoint.Address,StringComparer.Ordinal);
+        listener=new(bind,port) { ExclusiveAddressUse=true };
         lease=new FileStream(journal.StoragePath+".peer.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
-        listener=new(IPAddress.Loopback,port);
-        try { if (allowed.Length>0) listener.Start(16); }
+        try { if (allowed.Count>0) listener.Start(16); }
         catch { lease.Dispose(); lifetime.Dispose(); throw; }
-        reception=allowed.Length==0?Task.CompletedTask:Task.Run(ReceiveUntilClosed);
+        reception=allowed.Count==0?Task.CompletedTask:Task.Run(ReceiveUntilClosed);
         returning=Task.Run(PullUntilClosed);
     }
 
     private async Task ReceiveUntilClosed() {
         while (!lifetime.IsCancellationRequested) {
             try {
-                await LoopbackLink.ServeOneAsync(listener,journal,certificate,allowed,lifetime.Token).ConfigureAwait(false);
+                await LoopbackLink.ServeRegisteredAsync(listener,journal,certificate,allowed,lifetime.Token).ConfigureAwait(false);
             } catch (Exception e) when (lifetime.IsCancellationRequested &&
                 e is OperationCanceledException or SocketException or ObjectDisposedException or InvalidOperationException) {
                 return;
@@ -99,7 +111,7 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
         }
     }
 
-    private async Task<PeerResult> Assess(Peer peer,SemaphoreSlim slots,CancellationToken round) {
+    private async Task<PeerResult> Assess(RegisteredPeer peer,SemaphoreSlim slots,CancellationToken round) {
         try {await slots.WaitAsync(round).ConfigureAwait(false);}
         catch(OperationCanceledException) { return new(peer.CertificatePin,Contact.NotChecked,null); }
         long? horizon=null;
@@ -108,7 +120,7 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
             for(int page=0;page<32;page++) {
                 using var timeout=CancellationTokenSource.CreateLinkedTokenSource(round);
                 timeout.CancelAfter(TimeSpan.FromSeconds(3));
-                var pull=await LoopbackLink.PullPageAsync(new IPEndPoint(IPAddress.Loopback,peer.Port),
+                var pull=await LoopbackLink.PullRegisteredPageAsync(peer.Endpoint,bind,
                     journal,certificate,cursor,horizon,timeout.Token).ConfigureAwait(false);
                 cursor=pull.Cursor;
                 cursors[peer.CertificatePin]=cursor;
