@@ -17,6 +17,7 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
     public sealed record Round(DateTimeOffset CompletedAt,Journal.Unsettled Unsettled,IReadOnlyList<PeerResult> Peers) {
         public bool AllConfiguredHorizonsReached => Peers.Count>0 && Unsettled.Pending==0 && Unsettled.Quarantined==0 && Peers.All(p=>p.Contact==Contact.HorizonReached);
     }
+    private const int SessionSlots=4;
     private readonly TcpListener listener;
     private readonly Journal journal;
     private readonly X509Certificate2 certificate;
@@ -68,7 +69,9 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
         lease=new FileStream(journal.StoragePath+".peer.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
         try { if (allowed.Count>0) listener.Start(16); }
         catch { lease.Dispose(); lifetime.Dispose(); throw; }
-        reception=allowed.Count==0?Task.CompletedTask:Task.Run(ReceiveUntilClosed);
+        // Separate bounded sessions: an authorized-but-slow connection cannot monopolize Accept.
+        reception=allowed.Count==0?Task.CompletedTask:
+            Task.WhenAll(Enumerable.Range(0,SessionSlots).Select(_=>Task.Run(ReceiveUntilClosed)));
         returning=Task.Run(PullUntilClosed);
     }
 
@@ -91,7 +94,7 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
             while (!lifetime.IsCancellationRequested) {
                 using var budget=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 budget.CancelAfter(TimeSpan.FromSeconds(10));
-                using var slots=new SemaphoreSlim(4);
+                using var slots=new SemaphoreSlim(SessionSlots);
                 var assessed=await Task.WhenAll(peers.Select(p=>Assess(p,slots,budget.Token))).ConfigureAwait(false);
                 lifetime.Token.ThrowIfCancellationRequested();
                 var report=new Round(DateTimeOffset.UtcNow,journal.CountUnsettled(),Array.AsReadOnly(assessed));

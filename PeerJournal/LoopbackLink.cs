@@ -37,12 +37,12 @@ public static class LoopbackLink {
     private static async Task ServeCoreAsync(TcpListener listener,Journal local,X509Certificate2 certificate,
         Func<IPAddress,bool> addressAllowed,Func<IPAddress,string,bool> peerAllowed,CancellationToken cancellationToken) {
         ValidateLocal(certificate);
+        using var client = await listener.AcceptTcpClientAsync(cancellationToken);
+        if (client.Client.RemoteEndPoint is not IPEndPoint remoteEndpoint || !addressAllowed(remoteEndpoint.Address))
+            throw new AuthenticationException("Quelladresse nicht eingetragen.");
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(TimeSpan.FromSeconds(15));
         var token = limit.Token;
-        using var client = await listener.AcceptTcpClientAsync(token);
-        if (client.Client.RemoteEndPoint is not IPEndPoint remoteEndpoint || !addressAllowed(remoteEndpoint.Address))
-            throw new AuthenticationException("Quelladresse nicht eingetragen.");
         bool Match(string pin)=>peerAllowed(remoteEndpoint.Address,pin);
         using var tls = new SslStream(client.GetStream(), false, (_, remote, _, _) => IsAllowed(remote, Match));
         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {

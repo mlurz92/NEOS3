@@ -136,6 +136,7 @@ try {
     Console.WriteLine("OK Abweichender Ziel-Fingerprint wird abgewiesen");
     await RunLifecycle(Node,ka,kb);
     await RunAddressedMesh(Node,ka,kb);
+    await RunSlowPeerIsolation(Node,ka,kb);
 
 } finally { Directory.Delete(root, true); }
 
@@ -310,4 +311,25 @@ static async Task RunAddressedMesh(Func<string,Journal> make,ECDsa ka,ECDsa kb) 
         await Until(()=>a.Inspect(idB).Heads.Length==1&&b.Inspect(idA).Heads.Length==1,TimeSpan.FromSeconds(20));
         Console.WriteLine("OK Adressgebundene Kommunikation auf zwei verschiedenen lokalen IPs");
     }
+}
+
+static async Task RunSlowPeerIsolation(Func<string,Journal> make,ECDsa ka,ECDsa kb) {
+    var ports=AllocatePorts(2);
+    using var a=make("slow-host"); using var b=make("normal-peer");
+    using var ta=TestCertificate(); using var tb=TestCertificate();
+    Guid id=Guid.NewGuid();
+    a.Publish(ka,new RecordEdit(id,[],"DEMO trotz verzögertem Sitzungsaufbau"));
+    await using var ar=new LocalPeerRuntime(ports[0],a,ta,[new(LoopbackLink.Pin(tb),ports[1])]);
+    using var slow=new TcpClient(AddressFamily.InterNetwork);
+    using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(7));
+    await slow.ConnectAsync(IPAddress.Loopback,ports[0],limit.Token);
+    await Task.Delay(150,limit.Token);
+    await using var br=new LocalPeerRuntime(ports[1],b,tb,[new(LoopbackLink.Pin(ta),ports[0])]);
+    var round=await br.FirstRound.WaitAsync(limit.Token);
+    Assert(round.AllConfiguredHorizonsReached&&b.Inspect(id).Heads.Length==1,
+        "Verzögerter TLS-Aufbau eines Peers blockiert den unabhängigen Abgleich nicht");
+    var wait=System.Diagnostics.Stopwatch.StartNew();
+    await ar.DisposeAsync();
+    Assert(ar.Completion.IsCompletedSuccessfully&&wait.Elapsed<TimeSpan.FromSeconds(5),
+        "Beenden schließt auch einen laufenden TLS-Aufbau");
 }
