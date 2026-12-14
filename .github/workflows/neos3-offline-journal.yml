@@ -1,0 +1,25 @@
+name: NEOS3 Offline-Journal und direkter Testabgleich
+on:
+  push:
+    branches: [work/peer-offline-journal]
+  pull_request:
+    branches: [main]
+    paths: ['PeerJournal/**', 'PeerJournalChecks/**', '.github/workflows/neos3-offline-journal.yml']
+permissions:
+  contents: read
+jobs:
+  verify-journal:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.100
+      - run: dotnet run --project PeerJournalChecks -c Release

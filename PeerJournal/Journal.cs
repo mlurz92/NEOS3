@@ -1,0 +1,197 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace Neos.PeerJournal;
+
+// Separate synthetic journal; never points at NEOS's clinical or legacy database.
+public sealed class Journal {
+    private const int AppId = 1313882704;
+    private readonly string connection;
+    private readonly Guid network;
+    internal Guid Network => network;
+    private readonly Dictionary<string, DeviceGrant> trust;
+
+    public Journal(string path, Guid network, IEnumerable<DeviceGrant> enrolled) {
+        if (network == Guid.Empty) throw new ArgumentException("Netzkennung fehlt.");
+        this.network = network;
+        trust = new(StringComparer.Ordinal);
+        foreach (var grant in enrolled) {
+            using var k = ECDsa.Create();
+            k.ImportSubjectPublicKeyInfo(grant.PublicKey, out var used);
+            if (used != grant.PublicKey.Length || k.KeySize != 256) throw new ArgumentException("Ungültiger Geräteschlüssel.");
+            trust.Add(Protocol.Identity(k), grant with { PublicKey = grant.PublicKey.ToArray() });
+        }
+        if (trust.Count < 1) throw new ArgumentException("Geräteliste ist leer.");
+        connection = new SqliteConnectionStringBuilder {
+            DataSource = Path.GetFullPath(path), ForeignKeys = true, Pooling = false, DefaultTimeout = 5
+        }.ToString();
+        using var c = Open();
+        using (var tx = c.BeginTransaction()) {
+            using var app = Cmd(c, tx, "PRAGMA application_id;");
+            long existing = (long)app.ExecuteScalar()!;
+            if (existing == 0) {
+                using var inspect = Cmd(c, tx, "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%';");
+                if ((long)inspect.ExecuteScalar()! != 0) throw new InvalidDataException("Fremde Datenbank wird nicht übernommen.");
+                using var create = Cmd(c, tx, """
+                    PRAGMA application_id=1313882704;
+                    PRAGMA user_version=1;
+                    CREATE TABLE meta(network TEXT NOT NULL);
+                    CREATE TABLE ops(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                        body BLOB NOT NULL, signature BLOB NOT NULL, state INTEGER NOT NULL CHECK(state BETWEEN 0 AND 2));
+                    CREATE INDEX pending_ops ON ops(state,id);
+                    CREATE TABLE heads(record TEXT NOT NULL, op TEXT NOT NULL REFERENCES ops(id), device TEXT NOT NULL,
+                        value TEXT, PRIMARY KEY(record,op));
+                    INSERT INTO meta VALUES($network);
+                    """, ("$network", Protocol.CanonicalGuid(network)));
+                create.ExecuteNonQuery();
+            } else if (existing != AppId) throw new InvalidDataException("Fremde Datenbank wird nicht übernommen.");
+            using var version = Cmd(c, tx, "PRAGMA user_version;");
+            if ((long)version.ExecuteScalar()! != 1) throw new InvalidDataException("Unbekanntes Journalformat.");
+            using var verify = Cmd(c, tx, "SELECT network FROM meta;");
+            if (!Equals(verify.ExecuteScalar(), Protocol.CanonicalGuid(network))) throw new InvalidDataException("Journal gehört zu einem anderen Netz.");
+            tx.Commit();
+        }
+        using var journal = Cmd(c, null, "PRAGMA journal_mode=WAL;");
+        if (!Equals(journal.ExecuteScalar(), "wal")) throw new IOException("Dauerhaftes lokales WAL konnte nicht aktiviert werden.");
+    }
+
+    public ImportResult Publish(ECDsa key, params RecordEdit[] edits) {
+        var signed = Protocol.Sign(network, key, edits);
+        var body = Protocol.Verify(signed, network, trust);
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        foreach (var edit in body.Edits) {
+            var current = Heads(c, tx, edit.RecordId).Select(h => h.Operation).ToArray();
+            if (!current.SequenceEqual(edit.Parents)) throw new JournalConflict();
+        }
+        var result = Insert(c, tx, signed, body);
+        if (result.State != Receipt.Applied) throw new InvalidDataException("Lokale Änderung konnte nicht vollständig angewandt werden.");
+        tx.Commit();
+        return result;
+    }
+
+    public ImportResult Receive(SignedChange item) {
+        if (item.Body is not { Length: >0 and <=Protocol.MaxBody } || item.Signature is not { Length: 64 })
+            throw new InvalidDataException("Ungültige Größe der Peer-Änderung.");
+        var signed = new SignedChange(item.Body.ToArray(), item.Signature.ToArray());
+        var body = Protocol.Verify(signed, network, trust);
+        using var c = Open();
+        using var tx = c.BeginTransaction();
+        var result = Insert(c, tx, signed, body);
+        tx.Commit();
+        return result;
+    }
+
+    public RecordState Inspect(Guid record) {
+        using var c = Open();
+        return new(record, Heads(c, null, record));
+    }
+
+    // Local transfer cursor, not a global revision. Pending entries are included so that
+    // transitions to applied never cause an entry to disappear behind the cursor.
+    public IReadOnlyList<JournalPageItem> Offer(long after, int limit = 32) {
+        if (after < 0 || limit is < 1 or > 64) throw new ArgumentOutOfRangeException();
+        using var c = Open();
+        using var m = Cmd(c, null, "SELECT seq,body,signature FROM ops WHERE seq>$seq AND state<>2 ORDER BY seq LIMIT $limit;",
+            ("$seq", after), ("$limit", limit));
+        using var r = m.ExecuteReader();
+        var page = new List<JournalPageItem>();
+        while (r.Read()) page.Add(new(r.GetInt64(0), new((byte[])r[1], (byte[])r[2])));
+        return page;
+    }
+
+    internal bool IsReplayAnchor(long sequence, string operation) {
+        using var c = Open();
+        using var m = Cmd(c, null, "SELECT id FROM ops WHERE seq=$seq AND state<>2;", ("$seq", sequence));
+        return string.Equals(m.ExecuteScalar() as string, operation, StringComparison.Ordinal);
+    }
+
+    private static ImportResult Insert(SqliteConnection c, SqliteTransaction tx, SignedChange signed, ChangeSet parsed) {
+        string id = Protocol.Hash(signed.Body);
+        using var m = Cmd(c, tx, "INSERT INTO ops(id,body,signature,state) VALUES($id,$body,$signature,0) ON CONFLICT(id) DO NOTHING;",
+            ("$id", id), ("$body", signed.Body), ("$signature", signed.Signature));
+        bool duplicate = m.ExecuteNonQuery() == 0;
+        if (!duplicate) {
+            Advance(c, tx, id, parsed);
+            Drain(c, tx);
+        }
+        using var read = Cmd(c, tx, "SELECT state FROM ops WHERE id=$id;", ("$id", id));
+        return new(id, (Receipt)(long)read.ExecuteScalar()!, duplicate);
+    }
+
+    private static void Drain(SqliteConnection c, SqliteTransaction tx) {
+        bool progressed;
+        do {
+            progressed = false;
+            var pending = new List<(string, byte[])>();
+            using (var m = Cmd(c, tx, "SELECT id,body FROM ops WHERE state=0 ORDER BY id;"))
+            using (var r = m.ExecuteReader()) {
+                while (r.Read()) pending.Add((r.GetString(0), (byte[])r[1]));
+            }
+            foreach (var (id, body) in pending)
+                progressed |= Advance(c, tx, id, JsonSerializer.Deserialize<ChangeSet>(body)!);
+        } while (progressed);
+    }
+
+    private static bool Advance(SqliteConnection c, SqliteTransaction tx, string id, ChangeSet body) {
+        bool missing = false;
+        foreach (var edit in body.Edits) foreach (var parent in edit.Parents) {
+            using var m = Cmd(c, tx, "SELECT body,state FROM ops WHERE id=$id;", ("$id", parent));
+            using var r = m.ExecuteReader();
+            if (!r.Read()) { missing = true; continue; }
+            var prev = JsonSerializer.Deserialize<ChangeSet>((byte[])r[0])!;
+            if (r.GetInt32(1) == (int)Receipt.Quarantined || !prev.Edits.Any(e => e.RecordId == edit.RecordId)) {
+                r.Close();
+                SetState(c, tx, id, Receipt.Quarantined);
+                return true;
+            }
+            if (r.GetInt32(1) == (int)Receipt.Pending) missing = true;
+        }
+        if (missing) return false;
+
+        foreach (var edit in body.Edits) {
+            var record = Protocol.CanonicalGuid(edit.RecordId);
+            foreach (var parent in edit.Parents) {
+                using var remove = Cmd(c, tx, "DELETE FROM heads WHERE record=$record AND op=$op;", ("$record", record), ("$op", parent));
+                remove.ExecuteNonQuery();
+            }
+            using var add = Cmd(c, tx, "INSERT INTO heads VALUES($record,$op,$device,$value);",
+                ("$record", record), ("$op", id), ("$device", body.Device), ("$value", edit.Value));
+            add.ExecuteNonQuery();
+        }
+        SetState(c, tx, id, Receipt.Applied);
+        return true;
+    }
+
+    private static void SetState(SqliteConnection c, SqliteTransaction tx, string id, Receipt state) {
+        using var cmd = Cmd(c, tx, "UPDATE ops SET state=$state WHERE id=$id;", ("$id", id), ("$state", (int)state));
+        cmd.ExecuteNonQuery();
+    }
+
+    private static RecordHead[] Heads(SqliteConnection c, SqliteTransaction? tx, Guid id) {
+        using var m = Cmd(c, tx, "SELECT op,device,value FROM heads WHERE record=$record ORDER BY op;", ("$record", Protocol.CanonicalGuid(id)));
+        using var r = m.ExecuteReader();
+        var heads = new List<RecordHead>();
+        while (r.Read()) heads.Add(new(r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2)));
+        return heads.ToArray();
+    }
+
+    private SqliteConnection Open() {
+        var c = new SqliteConnection(connection);
+        try {
+            c.Open();
+            using var m = Cmd(c, null, "PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;");
+            m.ExecuteNonQuery();
+            return c;
+        } catch { c.Dispose(); throw; }
+    }
+
+    private static SqliteCommand Cmd(SqliteConnection c, SqliteTransaction? tx, string sql, params (string, object?)[] args) {
+        var m = c.CreateCommand();
+        m.CommandText = sql;
+        m.Transaction = tx;
+        foreach (var (name, value) in args) m.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return m;
+    }
+}
