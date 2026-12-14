@@ -100,12 +100,14 @@
     {
       "id": "P18",
       "expected": "Rechteentzug und Offline-Frist",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Signierter Widerruf, Nachtragsquarantäne und laufender Altstand lokal geprüft. Keine produktive 72-Stunden-Frist oder unabhängige Zeit-/Backup-Verankerung."
     },
     {
       "id": "P19",
       "expected": "Konflikt zwischen Sicherheitsrichtlinien",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Zwei mTLS-Testinstanzen mit abweichenden Vertrauensständen tauschen keine Fachpakete aus; automatische Richtlinienverteilung und Auflösung divergierender Sicherheitsstände nicht nachgewiesen."
     },
     {
       "id": "P20",
@@ -183,7 +185,8 @@
     {
       "id": "P34",
       "expected": "Vollständige Rollenmatrix",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Tabellenrechte, Datenzugriff, lokale Windows-Rollenbindung und Empfängerprüfung im fiktiven Betrieb. Vollständige produktive Rollenmatrix und administrativer Lebenszyklus nicht abgenommen."
     },
     {
       "id": "P35",
@@ -438,7 +441,8 @@
     {
       "id": "S37",
       "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 37",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Nachweise für lokale Windows-Rollen, signierte Peer-Ereignisse und deterministischen Widerruf im Testnetz; offene Produktanforderungen in docs/NEOS3-PEER-PROTECTED.md."
     },
     {
       "id": "S38",

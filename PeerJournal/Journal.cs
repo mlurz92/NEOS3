@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 namespace Neos.PeerJournal;
 
 // Separate synthetic journal; never points at NEOS's clinical or legacy database.
-public sealed class Journal : IDisposable {
+public sealed partial class Journal : IDisposable {
     private const int AppId = 1313882704;
     private readonly string connection;
     private readonly object keyGate=new();
@@ -18,13 +18,13 @@ public sealed class Journal : IDisposable {
     internal string StoragePath {get;}
     private readonly Dictionary<string, DeviceGrant> trust;
 
-    public Journal(string path, Guid network, IEnumerable<DeviceGrant> enrolled)
-        :this(path,network,enrolled,default,false,false) {}
+    public Journal(string path, Guid network, IEnumerable<DeviceGrant> enrolled,PeerSecurityPolicy? securityPolicy=null)
+        :this(path,network,enrolled,default,false,false,securityPolicy) {}
 
-    public static Journal OpenEncrypted(string path,Guid network,IEnumerable<DeviceGrant> enrolled,ReadOnlySpan<byte> key,bool requireExisting=false) {
+    public static Journal OpenEncrypted(string path,Guid network,IEnumerable<DeviceGrant> enrolled,ReadOnlySpan<byte> key,bool requireExisting=false,PeerSecurityPolicy? securityPolicy=null) {
         if(key.Length!=32)throw new ArgumentException("Ein 256-Bit-Journalschlüssel ist erforderlich.");
         RequireCipherEngine();
-        return new Journal(ProtectedLocalPath.FileAt(path),network,enrolled,key,true,requireExisting);
+        return new Journal(ProtectedLocalPath.FileAt(path),network,enrolled,key,true,requireExisting,securityPolicy);
     }
 
     private static void RequireCipherEngine(){
@@ -38,9 +38,11 @@ public sealed class Journal : IDisposable {
             throw new PlatformNotSupportedException("Der Build enthält keine nachweislich aktive SQLCipher-Engine.");
     }
 
-    private Journal(string path,Guid network,IEnumerable<DeviceGrant> enrolled,ReadOnlySpan<byte> key,bool encrypted,bool requireExisting) {
+    private Journal(string path,Guid network,IEnumerable<DeviceGrant> enrolled,ReadOnlySpan<byte> key,bool encrypted,bool requireExisting,PeerSecurityPolicy? securityPolicy) {
         if (network == Guid.Empty) throw new ArgumentException("Netzkennung fehlt.");
         this.network = network;
+        if(securityPolicy is not null&&securityPolicy.Network!=network)throw PeerRoleSession.Denied();
+        this.securityPolicy=securityPolicy;
         trust = new(StringComparer.Ordinal);
         foreach (var grant in enrolled) {
             using var k = ECDsa.Create();
@@ -79,9 +81,11 @@ public sealed class Journal : IDisposable {
                 create.ExecuteNonQuery();
             } else if (existing != AppId) throw new InvalidDataException("Fremde Datenbank wird nicht übernommen.");
             using var version = Cmd(c, tx, "PRAGMA user_version;");
-            if ((long)version.ExecuteScalar()! != 1) throw new InvalidDataException("Unbekanntes Journalformat.");
+            long schema=(long)version.ExecuteScalar()!;
+            if(schema is not (1 or 2))throw new InvalidDataException("Unbekanntes Journalformat.");
             using var verify = Cmd(c, tx, "SELECT network FROM meta;");
             if (!Equals(verify.ExecuteScalar(), Protocol.CanonicalGuid(network))) throw new InvalidDataException("Journal gehört zu einem anderen Netz.");
+            CommitSecurityProfile(c,tx,schema);
             tx.Commit();
         }
         using var journal = Cmd(c, null, "PRAGMA journal_mode=WAL;");
@@ -100,7 +104,9 @@ public sealed class Journal : IDisposable {
 
     internal long CurrentSequence(){
         using var c=Open();
-        using var read=Cmd(c,null,"SELECT COALESCE(MAX(seq),0) FROM ops;");
+        using var tx=c.BeginTransaction(deferred:true);
+        DemandPersistedSecurity(c,tx);
+        using var read=Cmd(c,tx,"SELECT COALESCE(MAX(seq),0) FROM ops;");
         return (long)read.ExecuteScalar()!;
     }
 
@@ -108,6 +114,7 @@ public sealed class Journal : IDisposable {
     internal Snapshot ReadSnapshot() {
         using var c=Open();
         using var tx=c.BeginTransaction(deferred:true);
+        DemandPersistedSecurity(c,tx);
         using var maximum=Cmd(c,tx,"SELECT COALESCE(MAX(seq),0) FROM ops;");
         long sequence=(long)maximum.ExecuteScalar()!;
         using var flags=Cmd(c,tx,"SELECT COUNT(CASE WHEN state=0 THEN 1 END),COUNT(CASE WHEN state=2 THEN 1 END) FROM ops;");
@@ -135,12 +142,16 @@ public sealed class Journal : IDisposable {
         tx.Commit();
         return new(sequence,unsettled,records.Select(x=>new RecordState(x.Key,x.Value.ToArray())).ToArray(),genesis.ToArray());
     }
-    public ImportResult Publish(ECDsa key, params RecordEdit[] edits)=>PublishAt(key,null,null,edits);
-    internal ImportResult PublishAt(ECDsa key,long? sequence,Action? authorizeCommit,params RecordEdit[] edits) {
-        var signed = Protocol.Sign(network, key, edits);
+    public ImportResult Publish(ECDsa key, params RecordEdit[] edits)=>PublishAt(key,null,null,null,edits);
+    internal ImportResult PublishAt(ECDsa key,long? sequence,Action? authorizeCommit,PeerUserProof? proof,params RecordEdit[] edits) {
+        var signed = Protocol.Sign(network,key,edits,ChangePurpose.Edit,proof);
         var body = Protocol.Verify(signed, network, trust);
+        ValidateEnvelope(body);
+        if(securityPolicy is not null&&securityPolicy.IsRevoked(securityPolicy.ReadRole(body)))
+            throw PeerRoleSession.Denied();
         using var c = Open();
         using var tx = c.BeginTransaction();
+        DemandPersistedSecurity(c,tx);
         if(sequence.HasValue){
             using var check=Cmd(c,tx,"SELECT COALESCE(MAX(seq),0) FROM ops;");
             if((long)check.ExecuteScalar()!!=sequence.Value)throw new JournalConflict();
@@ -167,8 +178,10 @@ public sealed class Journal : IDisposable {
             throw new InvalidDataException("Ungültige Größe der Peer-Änderung.");
         var signed = new SignedChange(item.Body.ToArray(), item.Signature.ToArray());
         var body = Protocol.Verify(signed, network, trust);
+        ValidateEnvelope(body);
         using var c = Open();
         using var tx = c.BeginTransaction();
+        DemandPersistedSecurity(c,tx);
         var result = Insert(c, tx, signed, body);
         tx.Commit();
         return result;
@@ -221,7 +234,9 @@ public sealed class Journal : IDisposable {
 
     public RecordState Inspect(Guid record) {
         using var c = Open();
-        return new(record, Heads(c, null, record));
+        using var tx=c.BeginTransaction(deferred:true);
+        DemandPersistedSecurity(c,tx);
+        return new(record, Heads(c,tx,record));
     }
 
     // Local transfer cursor, not a global revision. Pending entries are included so that
@@ -229,7 +244,9 @@ public sealed class Journal : IDisposable {
     public IReadOnlyList<JournalPageItem> Offer(long after, int limit = 32) {
         if (after < 0 || limit is < 1 or > 64) throw new ArgumentOutOfRangeException();
         using var c = Open();
-        using var m = Cmd(c, null, "SELECT seq,body,signature FROM ops WHERE seq>$seq AND state<>2 ORDER BY seq LIMIT $limit;",
+        using var tx=c.BeginTransaction(deferred:true);
+        DemandPersistedSecurity(c,tx);
+        using var m = Cmd(c,tx,"SELECT seq,body,signature FROM ops WHERE seq>$seq AND state<>2 ORDER BY seq LIMIT $limit;",
             ("$seq", after), ("$limit", limit));
         using var r = m.ExecuteReader();
         var page = new List<JournalPageItem>();
@@ -240,7 +257,9 @@ public sealed class Journal : IDisposable {
     public sealed record Unsettled(int Pending,int Quarantined);
     public Unsettled CountUnsettled() {
         using var c = Open();
-        using var cmd = Cmd(c, null, """
+        using var tx=c.BeginTransaction(deferred:true);
+        DemandPersistedSecurity(c,tx);
+        using var cmd = Cmd(c,tx,"""
             SELECT COUNT(CASE WHEN state=0 THEN 1 END),COUNT(CASE WHEN state=2 THEN 1 END)
             FROM ops WHERE state IN (0,2);
             """);
@@ -254,6 +273,7 @@ public sealed class Journal : IDisposable {
     internal OfferWindow Window(long after, string? anchor, string? prefix, long? fence, int limit) {
         using var c = Open();
         using var tx = c.BeginTransaction(deferred:true);
+        DemandPersistedSecurity(c,tx);
         using var high = Cmd(c, tx, "SELECT COALESCE(MAX(seq),0) FROM ops;");
         long max = (long)high.ExecuteScalar()!;
         bool restart = fence > max;
@@ -293,7 +313,7 @@ public sealed class Journal : IDisposable {
         return Convert.ToHexString(digest.GetHashAndReset());
     }
 
-    private static ImportResult Insert(SqliteConnection c, SqliteTransaction tx, SignedChange signed, ChangeSet parsed) {
+    private ImportResult Insert(SqliteConnection c, SqliteTransaction tx, SignedChange signed, ChangeSet parsed) {
         string id = Protocol.Hash(signed.Body);
         using var m = Cmd(c, tx, "INSERT INTO ops(id,body,signature,state) VALUES($id,$body,$signature,0) ON CONFLICT(id) DO NOTHING;",
             ("$id", id), ("$body", signed.Body), ("$signature", signed.Signature));
@@ -306,7 +326,7 @@ public sealed class Journal : IDisposable {
         return new(id, (Receipt)(long)read.ExecuteScalar()!, duplicate);
     }
 
-    private static void Drain(SqliteConnection c, SqliteTransaction tx) {
+    private void Drain(SqliteConnection c, SqliteTransaction tx) {
         bool progressed;
         do {
             progressed = false;
@@ -320,7 +340,11 @@ public sealed class Journal : IDisposable {
         } while (progressed);
     }
 
-    private static bool Advance(SqliteConnection c, SqliteTransaction tx, string id, ChangeSet body) {
+    private bool Advance(SqliteConnection c, SqliteTransaction tx, string id, ChangeSet body) {
+        if(securityPolicy is not null&&body.Purpose==ChangePurpose.Edit&&
+           securityPolicy.IsRevoked(securityPolicy.ReadRole(body),id)){
+            SetState(c,tx,id,Receipt.Quarantined);return true;
+        }
         bool missing = false;
         foreach (var edit in body.Edits) foreach (var parent in edit.Parents) {
             using var m = Cmd(c, tx, "SELECT body,state FROM ops WHERE id=$id;", ("$id", parent));
@@ -331,6 +355,14 @@ public sealed class Journal : IDisposable {
                 r.Close();
                 SetState(c, tx, id, Receipt.Quarantined);
                 return true;
+            }
+            if(securityPolicy is not null&&body.Purpose==ChangePurpose.Edit){
+                try{
+                    if(PeerEventAuthorization.Table(edit)!=PeerEventAuthorization.Table(prev.Edits.Single(e=>e.RecordId==edit.RecordId)))
+                        throw PeerRoleSession.Denied();
+                }catch(UnauthorizedAccessException){
+                    r.Close();SetState(c,tx,id,Receipt.Quarantined);return true;
+                }
             }
             if (r.GetInt32(1) == (int)Receipt.Pending) missing = true;
         }

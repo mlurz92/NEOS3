@@ -15,7 +15,7 @@ namespace Neos.PeerJournal;
 
 /// <summary>Synthetic relational peer adapter. Holds only a disposable in-memory SQL projection;
 /// authoritative mutations are signed and published once to the peer journal.</summary>
-public sealed class PeerModuleData(Journal journal,ECDsa device,string actor,Action? beforeCommit=null):IData {
+public sealed class PeerModuleData(Journal journal,ECDsa device,string actor,Action? beforeCommit=null,Func<PeerUserProof>? eventProof=null):IData {
     public long Revision()=>journal.CurrentSequence();
     public DataTable Read(string table,DateOnly? from=null,DateOnly? to=null)=>ReadOnly(s=>s.Read(table,from,to));
     public DataTable Audit()=>ReadOnly(s=>s.Audit());
@@ -68,7 +68,7 @@ public sealed class PeerModuleData(Journal journal,ECDsa device,string actor,Act
         }
         // The entire delta, including audit, enters one SQLite transaction in the journal,
         // never as several silently committed subsets.
-        if(edits.Count>0)journal.PublishAt(device,view.Sequence,beforeCommit,edits.ToArray());
+        if(edits.Count>0)journal.PublishAt(device,view.Sequence,beforeCommit,eventProof?.Invoke(),edits.ToArray());
         return outcome;
     }
 

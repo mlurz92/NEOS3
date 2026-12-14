@@ -1,5 +1,9 @@
 using System.Data;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography;
 using Neos;
 using Neos.PeerJournal;
@@ -87,6 +91,7 @@ try{
     Check(!pa.Read("tasks").Rows.Cast<DataRow>().Any(r=>Equals(r["title"],"DEMO modulübergreifend")),"Löschung ist auf der Gegenstelle sichtbar");
 
     VerifyRoles(a,ka,network);
+    VerifyPeerAuthority(ka,kb,network,grants,PathAt,initial);
     var independent=pa.Read("areas").Rows[0];
     pa.Save("areas",Id(independent),Id(independent,"rev"),Fields(("name","DEMO Bereich A")));
     pb.Save("areas",Id(independent),Id(independent,"rev"),Fields(("name","DEMO Bereich B")));
@@ -181,4 +186,121 @@ static void VerifyRoles(Journal journal,ECDsa device,Guid network){
     var expiredData=new AuthorizedPeerData(journal,device,expiring);
     Check(SpinWait.SpinUntil(()=>!expiring.IsActive,TimeSpan.FromSeconds(5)),"Eine bereits geöffnete Sitzung läuft automatisch ab");
     Throws<UnauthorizedAccessException>(()=>expiredData.Read("tasks"),"Nach Ablauf keine bereits erlaubte Tabelle mehr lesbar");
+}
+
+static void VerifyPeerAuthority(ECDsa a,ECDsa b,Guid network,DeviceGrant[] grants,
+    Func<string,string> pathAt,List<JournalPageItem> genesis){
+    using var it=ECDsa.Create(ECCurve.NamedCurves.nistP256);using var sec=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var ia=it.ExportSubjectPublicKeyInfo();var sa=sec.ExportSubjectPublicKeyInfo();
+    const string sid="S-1-5-21-77-88-99-11";
+    var now=DateTimeOffset.UtcNow;
+    var role=new PeerRoleDocument(PeerRoleSession.SyntheticDomain,network,Protocol.Identity(a),sid,
+        1,now.AddMinutes(-1),now.AddMinutes(10),[new("tasks",PeerPermission.Read|PeerPermission.Create|PeerPermission.Update)],0);
+    SignedPeerRole Sign<T>(T doc){
+        var bytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(doc);
+        return new(bytes,it.SignData(bytes,HashAlgorithmName.SHA256),sec.SignData(bytes,HashAlgorithmName.SHA256));
+    }
+    var enrolled=Sign(role);
+    var trust=new PeerSecurityDocument(PeerSecurityPolicy.Domain,network,1,[],now.AddMinutes(-2),now.AddMinutes(30));
+    PeerSecurityPolicy Policy(PeerSecurityDocument d)=>PeerSecurityPolicy.Verify(Sign(d),ia,sa,network);
+    var current=Policy(trust);
+    Throws<UnauthorizedAccessException>(()=>Policy(trust with {Expires=now.AddDays(31)}),"Vertrauensrichtlinie ist maximal 30 Tage gültig");
+    Throws<UnauthorizedAccessException>(()=>Policy(trust with {Expires=now.AddMinutes(-1)}),"Abgelaufene Vertrauensrichtlinie verweigert Betrieb");
+    var session=PeerRoleSession.Verify(enrolled,ia,sa,network,role.Device,sid,1);
+    var left=pathAt("auth-left.sqlite");var right=pathAt("auth-right.sqlite");
+    var later=pathAt("auth-later.sqlite");
+    Journal Open(string path,PeerSecurityPolicy policy)=>new(path,network,grants,policy);
+    static string Title(RecordEdit e)=>e.Value??"";
+    SignedChange first,second,third;
+    Guid firstRecord;
+    using(var source=Open(left,current))
+    using(var receiver=Open(right,current)){
+        foreach(var item in genesis){source.Receive(item.Change);receiver.Receive(item.Change);}
+        var data=new AuthorizedPeerData(source,a,session);
+        data.Save("tasks",null,0,Fields(("title","DEMO Nachweis 1"),("day","2030-01-08"),("status","Offen"),("priority","Normal")));
+        first=Entries(source)[^1].Change;
+        var body=System.Text.Json.JsonSerializer.Deserialize<ChangeSet>(first.Body)!;
+        Check(body.UserProof is not null,"Gerätesignierter Vorgang enthält die individuelle Rollenfreigabe");
+        firstRecord=body.Edits.Single(e=>Title(e).Contains("DEMO Nachweis 1")&&System.Text.Json.JsonDocument.Parse(e.Value!).RootElement.GetProperty("Table").GetString()=="tasks").RecordId;
+        ProbeSecurityLink(source,receiver,true).GetAwaiter().GetResult();
+        Check(receiver.Inspect(firstRecord).Heads.Length==1,"Gegenstelle verifiziert den Benutzer vor dem Anwenden");
+        Throws<UnauthorizedAccessException>(()=>receiver.Receive(Protocol.Sign(network,a,body.Edits)),
+            "Bekanntes Gerät allein kann keine Fachänderung einliefern");
+        Throws<UnauthorizedAccessException>(()=>receiver.Receive(Protocol.Sign(network,b,body.Edits,ChangePurpose.Edit,body.UserProof)),
+            "Berechtigung ist an das Ursprungsgerät gebunden");
+        var other=body.UserProof! with {Role=Sign(role with {Tables=[new("patients",PeerPermission.Read|PeerPermission.Create)]})};
+        Throws<UnauthorizedAccessException>(()=>receiver.Receive(Protocol.Sign(network,a,body.Edits,ChangePurpose.Edit,other)),
+            "Andere Modulrechte berechtigen nicht zu diesem Fachvorgang");
+        var row=data.Read("tasks").Rows.Cast<DataRow>().Single(r=>Equals(r["title"],"DEMO Nachweis 1"));
+        data.SaveBatch("tasks",[new(Id(row),Id(row,"rev"),new(){{"notes","DEMO später widerrufen"}})]);
+        second=Entries(source)[^1].Change;
+        Check(receiver.Receive(second).State==Receipt.Applied,"Noch gültige zweite Änderung wird übernommen");
+        row=data.Read("tasks").Rows.Cast<DataRow>().Single(r=>Equals(r["title"],"DEMO Nachweis 1"));
+        data.SaveBatch("tasks",[new(Id(row),Id(row,"rev"),new(){{"notes","DEMO abhängig"}})]);
+        third=Entries(source)[^1].Change;
+        receiver.Receive(third);
+    }
+    var firstId=Convert.ToHexString(SHA256.HashData(first.Body));
+    var secondId=Convert.ToHexString(SHA256.HashData(second.Body));
+    var thirdId=Convert.ToHexString(SHA256.HashData(third.Body));
+    var revoked=new PeerRoleRevocation(sid,role.Device,1,[firstId,thirdId]);
+    var next=Policy(trust with {Epoch=2,Revocations=[revoked]});
+    using var olderLive=Open(right,current);
+    using(var after=Open(right,next))
+    using(var late=Open(later,next)){
+        Throws<UnauthorizedAccessException>(()=>Entries(olderLive),
+            "Bereits geöffnete Instanz mit altem Regelstand gibt keine Daten weiter");
+        Throws<UnauthorizedAccessException>(()=>olderLive.Receive(first),
+            "Bereits geöffnete Instanz mit altem Regelstand schreibt keine Daten weiter");
+        foreach(var item in genesis)late.Receive(item.Change);
+        Check(late.Receive(third).State==Receipt.Pending&&late.Receive(second).State==Receipt.Quarantined,
+            "Unsichere Offline-Änderung und ihr abhängiger Nachfolger werden nicht angewandt");
+        Check(late.Receive(first).State==Receipt.Applied,"Explizit bestätigter Altvorgang bleibt gültig");
+        Check(after.Inspect(firstRecord).Heads.SequenceEqual(late.Inspect(firstRecord).Heads)&&
+           after.Inspect(firstRecord).Heads.Single().Operation==firstId&&after.CountUnsettled().Quarantined==2&&late.CountUnsettled().Quarantined==2,
+           "Widerruf konvergiert bei vorheriger Anwendung und bei verspätetem Empfang auf denselben Zustand");
+        using(var stale=Open(pathAt("auth-stale.sqlite"),current)){
+            foreach(var item in genesis)stale.Receive(item.Change);
+            ProbeSecurityLink(after,stale,false).GetAwaiter().GetResult();
+        }
+        Check(Entries(after).All(e=>Convert.ToHexString(SHA256.HashData(e.Change.Body))!=secondId),
+           "Quarantänisierte Änderung wird nicht weitergereicht");
+        Throws<UnauthorizedAccessException>(()=>new AuthorizedPeerData(after,a,session).Save(
+            "tasks",null,0,Fields(("title","DEMO gestoppt"),("day","2030-01-08"),("status","Offen"),("priority","Normal"))),
+            "Widerrufenes Konto kann lokal nicht weiter schreiben");
+    }
+    Throws<UnauthorizedAccessException>(()=>Open(right,current),"Älterer signierter Richtlinienstand kann nicht wieder öffnen");
+    Throws<UnauthorizedAccessException>(()=>Open(right,Policy(trust with {Epoch=3})),"Ein neuer Stand darf bestehende Widerrufe nicht entfernen");
+    Throws<UnauthorizedAccessException>(()=>new Journal(right,network,grants),"Gesichertes Journal lässt sich nicht ohne Richtlinie öffnen");
+}
+
+static async Task ProbeSecurityLink(Journal source,Journal dest,bool expected){
+    static X509Certificate2 TestLeaf(string name){
+        using var key=RSA.Create(2048);
+        var req=new CertificateRequest("CN="+name,key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        using var self=req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-2),DateTimeOffset.UtcNow.AddHours(1));
+        return X509CertificateLoader.LoadPkcs12(self.Export(X509ContentType.Pkcs12),"",
+            OperatingSystem.IsWindows()?X509KeyStorageFlags.UserKeySet:X509KeyStorageFlags.EphemeralKeySet);
+    }
+    using var a=TestLeaf("DEMO Policy Source");using var b=TestLeaf("DEMO Policy Receiver");
+    var cursor=new LoopbackLink.PullCursor(LoopbackLink.Pin(a),0);
+    using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(25));
+    long? horizon=null;
+    for(int page=0;page<32;page++){
+        var server=new TcpListener(IPAddress.Loopback,0);server.Start();
+        try{
+            var push=LoopbackLink.ServeOneAsync(server,source,a,[LoopbackLink.Pin(b)],budget.Token);
+            var pull=LoopbackLink.PullPageAsync((IPEndPoint)server.LocalEndpoint,dest,b,cursor,horizon,budget.Token);
+            try{await Task.WhenAll(push,pull);}
+            catch(Exception) when(!expected&&push.Exception?.InnerExceptions.Any(e=>e is InvalidDataException)==true&&
+                pull.Exception?.InnerExceptions.Any(e=>e is IOException or AuthenticationException)==true){
+                Console.WriteLine("OK mTLS-Gegenstelle mit abweichender Sicherheitsrichtlinie erhält keine Fachpakete");return;
+            }
+            if(!expected)throw new InvalidOperationException("Ungleiche Richtlinien konnten sich synchronisieren.");
+            var result=await pull;
+            if(result.Complete){Console.WriteLine("OK Signierte Benutzerfreigabe bleibt über reales Test-mTLS erhalten");return;}
+            cursor=result.Cursor;horizon=result.Horizon;
+        }finally{server.Stop();}
+    }
+    throw new InvalidOperationException("Testabgleich hat seinen Horizont nicht erreicht.");
 }

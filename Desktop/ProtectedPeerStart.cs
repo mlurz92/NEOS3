@@ -20,7 +20,7 @@ internal static class ProtectedPeerStart {
  const string TestDomain="neos3-protected-synthetic-v1";
  internal sealed record Profile(string Domain,Guid Network,string TlsCertificate,string AuthorCertificate,int Port,
      LocalPeerRuntime.Peer[] Registered,DeviceGrant[] DeviceGrants,string? BindAddress=null,
-     SignedPeerRole? UserRole=null,byte[]? ItAnchor=null,byte[]? SecurityAnchor=null,long MinimumRoleEpoch=0);
+     SignedPeerRole? UserRole=null,byte[]? ItAnchor=null,byte[]? SecurityAnchor=null,long MinimumRoleEpoch=0,SignedPeerRole? SecurityManifest=null);
  private sealed record Session(Journal Journal,LocalPeerRuntime Runtime,AuthorizedPeerData Data,ECDsa Author,
      X509Certificate2 SigningCertificate,X509Certificate2 TlsCertificate):IAsyncDisposable {
     public async ValueTask DisposeAsync(){
@@ -68,7 +68,7 @@ internal static class ProtectedPeerStart {
      if(!session.Data.Session.IsActive){proceed.Visibility=Visibility.Collapsed;notice.Text="Sitzung abgelaufen. NEOS erneut starten.";return;}
 
      var window=new MainWindow(session.Data,session.Runtime){Title="NEOS3 · Geschützter Peer-Test · Fiktive Daten"};
-     ProtectWindowSession(app,window,session.Data.Session);
+     ProtectWindowSession(app,window,session.Data);
      window.Closed+=(_,_)=>app.Shutdown();
      handingOver=true;
      app.MainWindow=window;
@@ -85,11 +85,12 @@ internal static class ProtectedPeerStart {
     }
  }
 
- private static void ProtectWindowSession(Application app,Window window,PeerRoleSession role){
+ private static void ProtectWindowSession(Application app,Window window,AuthorizedPeerData data){
+    var role=data.Session;
     long lastInput=Stopwatch.GetTimestamp();
     var timer=new DispatcherTimer(DispatcherPriority.Send){Interval=TimeSpan.FromSeconds(1)};
     var input=InputManager.Current;
-    bool locking=false;
+    bool locking=false,checking=false;
     void CloseProtected(){
      role.End();
      if(locking)return;
@@ -106,8 +107,14 @@ internal static class ProtectedPeerStart {
        SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect))return;
      role.End();_ = window.Dispatcher.BeginInvoke(DispatcherPriority.Send,new Action(CloseProtected));
     }
-    timer.Tick+=(_,_)=>{
-     if(!role.IsActive||Stopwatch.GetElapsedTime(lastInput)>=TimeSpan.FromMinutes(10))CloseProtected();
+    timer.Tick+=async (_,_)=>{
+     if(!role.IsActive||Stopwatch.GetElapsedTime(lastInput)>=TimeSpan.FromMinutes(10)){CloseProtected();return;}
+     if(checking)return;
+     checking=true;
+     try{await Task.Run(data.SecurityStatus);}
+     catch(UnauthorizedAccessException){CloseProtected();}
+     catch(Exception){CloseProtected();}
+     finally{checking=false;}
     };
     SystemEvents.SessionSwitch+=SessionChanged;
     input.PreProcessInput+=ResetActivity;
@@ -140,12 +147,13 @@ internal static class ProtectedPeerStart {
      var now=DateTimeOffset.UtcNow;
      var role=new PeerRoleDocument(PeerRoleSession.SyntheticDomain,network,Protocol.Identity(author),WindowsSid(),
        1,now.AddMinutes(-1),now.AddMinutes(15),[new("tasks",PeerPermission.Read|PeerPermission.Create)],PeerSpecial.Aggregate);
-     SignedPeerRole Sign(PeerRoleDocument p){
+     SignedPeerRole Sign<T>(T p){
        var body=JsonSerializer.SerializeToUtf8Bytes(p);
        return new(body,it.SignData(body,HashAlgorithmName.SHA256),security.SignData(body,HashAlgorithmName.SHA256));
      }
      var profile=new Profile(TestDomain,network,Pin(tls),Pin(signer),port,[],grants,"127.0.0.1",
-       Sign(role),it.ExportSubjectPublicKeyInfo(),security.ExportSubjectPublicKeyInfo(),1);
+       Sign(role),it.ExportSubjectPublicKeyInfo(),security.ExportSubjectPublicKeyInfo(),1,
+       Sign(new PeerSecurityDocument(PeerSecurityPolicy.Domain,network,1,[],now.AddMinutes(-1),now.AddHours(1))));
      void SaveProfile(Profile p){
        var clean=JsonSerializer.SerializeToUtf8Bytes(p);
        try{File.WriteAllBytes(Path.Combine(root,"activation.dpapi"),
@@ -193,7 +201,7 @@ internal static class ProtectedPeerStart {
       try{session.Data.Read("patients");throw new InvalidOperationException("Patienten ohne Leserecht sichtbar.");}
       catch(UnauthorizedAccessException){lines.Add("OK Geschützter Start: Patientenansicht ohne Rollenrecht gesperrt");}
       var window=new MainWindow(session.Data,session.Runtime){ShowInTaskbar=false,Left=-1600};
-      ProtectWindowSession(app,window,session.Data.Session);
+      ProtectWindowSession(app,window,session.Data);
       Exception? uiFailure=null;
       bool checkedScreens=false;
       window.ContentRendered+=async (_,_)=>{
@@ -231,7 +239,7 @@ internal static class ProtectedPeerStart {
     if(profile.Domain!=TestDomain||profile.Network==Guid.Empty||profile.Port is <1024 or >65535
        ||profile.Registered is null||profile.DeviceGrants is not {Length:>0 and <=20}
        ||profile.UserRole is null||profile.ItAnchor is null||profile.SecurityAnchor is null||profile.MinimumRoleEpoch<1
-       ||!Finger(profile.TlsCertificate)||!Finger(profile.AuthorCertificate)||
+       ||profile.SecurityManifest is null||!Finger(profile.TlsCertificate)||!Finger(profile.AuthorCertificate)||
        string.Equals(profile.TlsCertificate,profile.AuthorCertificate,StringComparison.Ordinal))
      throw new AuthenticationException("Ungültiges geschütztes Testprofil.");
     X509Certificate2? signing=null,tls=null;ECDsa? author=null;Journal? journal=null;LocalPeerRuntime? runtime=null;PeerRoleSession? role=null;
@@ -246,9 +254,11 @@ internal static class ProtectedPeerStart {
       throw new AuthenticationException("Lokaler Autor fehlt in der Gerätefreigabe.");
      role=PeerRoleSession.Verify(profile.UserRole,profile.ItAnchor,profile.SecurityAnchor,profile.Network,
          Protocol.Identity(author),WindowsSid(),profile.MinimumRoleEpoch);
+     var policy=PeerSecurityPolicy.Verify(profile.SecurityManifest,profile.ItAnchor,profile.SecurityAnchor,profile.Network);
+     if(!policy.AllowsSession(role))throw new UnauthorizedAccessException("Verifizierte Benutzerrolle ist gesperrt.");
      string database=Path.Combine(root,"peer.sqlite");
      byte[] key=WindowsPeerKey.Read(Path.Combine(root,"peer.key.dpapi"),profile.Network);
-     try{journal=Journal.OpenEncrypted(database,profile.Network,profile.DeviceGrants,key,requireExisting:true);}
+     try{journal=Journal.OpenEncrypted(database,profile.Network,profile.DeviceGrants,key,requireExisting:true,securityPolicy:policy);}
      finally{CryptographicOperations.ZeroMemory(key);}
      var data=new AuthorizedPeerData(journal,author,role);
      // Refuse to show an unverified bootstrap, an empty standby, or a projected conflict.

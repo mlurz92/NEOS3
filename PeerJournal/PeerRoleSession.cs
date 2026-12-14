@@ -18,7 +18,7 @@ public sealed record SignedPeerRole(byte[] Payload,byte[] ItSignature,byte[] Sec
 
 public sealed class PeerRoleSession {
     public const string SyntheticDomain="neos3-synthetic-role-v1";
-    private static readonly JsonSerializerOptions Strict=new() {
+    internal static readonly JsonSerializerOptions Strict=new() {
         UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow,
         AllowDuplicateProperties=false,
         MaxDepth=8
@@ -26,6 +26,9 @@ public sealed class PeerRoleSession {
     private static readonly HashSet<string> Known=Model.Sheets.Select(s=>s.Table).ToHashSet(StringComparer.Ordinal);
     private const PeerPermission All=PeerPermission.Read|PeerPermission.Create|PeerPermission.Update|PeerPermission.Delete;
     private const PeerSpecial AllSpecial=PeerSpecial.Aggregate|PeerSpecial.Audit|PeerSpecial.ResearchRows|PeerSpecial.AggregateExport;
+    internal static bool ValidSid(string? sid)=>sid is {Length:>0 and <=180} && Regex.IsMatch(sid,@"\AS-1-(?:0|[1-9][0-9]{0,14})(?:-(?:0|[1-9][0-9]{0,9})){1,15}\z");
+    private readonly SignedPeerRole signed;
+    internal long Epoch {get;}
     private readonly Dictionary<string,PeerPermission> tableRights;
     private readonly PeerSpecial special;
     private readonly DateTimeOffset issued,expires;
@@ -45,30 +48,23 @@ public sealed class PeerRoleSession {
         }
     }
 
-    private PeerRoleSession(PeerRoleDocument doc,Dictionary<string,PeerPermission> tableRights,DateTimeOffset now){
-        this.tableRights=tableRights;special=doc.Special;
+    private PeerRoleSession(PeerRoleDocument doc,Dictionary<string,PeerPermission> tableRights,DateTimeOffset now,SignedPeerRole signed){
+        this.signed=signed;Epoch=doc.Epoch;this.tableRights=tableRights;special=doc.Special;
         Network=doc.Network;Device=doc.Device;Sid=doc.Sid;issued=doc.Issued;expires=doc.Expires;
         duration=doc.Expires-now;
     }
 
     public static PeerRoleSession Verify(SignedPeerRole signed,byte[] itAnchor,byte[] securityAnchor,Guid network,
         string device,string sid,long minimumEpoch) {
+        return VerifyAt(signed,itAnchor,securityAnchor,network,device,sid,minimumEpoch,DateTimeOffset.UtcNow);
+    }
+
+    internal static PeerRoleSession VerifyAt(SignedPeerRole signed,byte[] itAnchor,byte[] securityAnchor,Guid network,
+        string device,string sid,long minimumEpoch,DateTimeOffset now){
         try {
-            if(signed?.Payload is not {Length:>0 and <=16384}||
-               signed.ItSignature is not {Length:64}||signed.SecuritySignature is not {Length:64}||
-               itAnchor is not {Length:>0 and <=256}||securityAnchor is not {Length:>0 and <=256}||
-               network==Guid.Empty||!Protocol.IsHash(device)||minimumEpoch<1||
-               sid is not {Length:>0 and <=180}||!Regex.IsMatch(sid,@"\AS-1-(?:0|[1-9][0-9]{0,14})(?:-(?:0|[1-9][0-9]{0,9})){1,15}\z"))
-                throw Denied();
-            byte[] body=signed.Payload.ToArray();
-            using var it=ECDsa.Create();using var security=ECDsa.Create();
-            ReadKey(it,itAnchor);
-            ReadKey(security,securityAnchor);
-            if(Protocol.Identity(it)==Protocol.Identity(security)||
-               !it.VerifyData(body,signed.ItSignature,HashAlgorithmName.SHA256)||
-               !security.VerifyData(body,signed.SecuritySignature,HashAlgorithmName.SHA256))throw Denied();
-            var doc=JsonSerializer.Deserialize<PeerRoleDocument>(body,Strict)??throw Denied();
-            var now=DateTimeOffset.UtcNow;
+            if(network==Guid.Empty||!Protocol.IsHash(device)||minimumEpoch<1||!ValidSid(sid))throw Denied();
+            signed=VerifySigned(signed,itAnchor,securityAnchor,16384);
+            var doc=JsonSerializer.Deserialize<PeerRoleDocument>(signed.Payload,Strict)??throw Denied();
             if(doc.Domain!=SyntheticDomain||doc.Network!=network||doc.Device!=device||doc.Sid!=sid||doc.Epoch<minimumEpoch||
                doc.Issued>now||doc.Expires<=now||doc.Expires-doc.Issued>TimeSpan.FromDays(30)||
                doc.Tables is null||doc.Tables.Length>Known.Count||(doc.Special&~AllSpecial)!=0)throw Denied();
@@ -77,11 +73,31 @@ public sealed class PeerRoleSession {
                 if(entry?.Table is not string table||!Known.Contains(table)||entry.Allowed==0||(entry.Allowed&~All)!=0||
                    !rules.TryAdd(table,entry.Allowed))throw Denied();
             if(rules.Count==0&&doc.Special==0)throw Denied();
-            return new(doc,rules,now);
+            return new(doc,rules,now,signed);
         }catch(Exception e) when(e is CryptographicException or JsonException or ArgumentException) {
             throw Denied();
         }
     }
+
+    internal static SignedPeerRole VerifySigned(SignedPeerRole signed,byte[] itAnchor,byte[] securityAnchor,int maximum){
+        if(signed?.Payload is not {Length:>0}||signed.Payload.Length>maximum||
+           signed.ItSignature is not {Length:64}||signed.SecuritySignature is not {Length:64}||
+           itAnchor is not {Length:>0 and <=256}||securityAnchor is not {Length:>0 and <=256})throw Denied();
+        signed=new(signed.Payload.ToArray(),signed.ItSignature.ToArray(),signed.SecuritySignature.ToArray());
+        using var it=ECDsa.Create();using var security=ECDsa.Create();
+        ReadKey(it,itAnchor);ReadKey(security,securityAnchor);
+        if(Protocol.Identity(it)==Protocol.Identity(security)||
+           !it.VerifyData(signed.Payload,signed.ItSignature,HashAlgorithmName.SHA256)||
+           !security.VerifyData(signed.Payload,signed.SecuritySignature,HashAlgorithmName.SHA256))throw Denied();
+        return signed;
+    }
+
+    internal PeerUserProof AuthorizeEvent(){
+        DemandActive();
+        return new(Sid,DateTimeOffset.UtcNow,new(signed.Payload.ToArray(),signed.ItSignature.ToArray(),signed.SecuritySignature.ToArray()));
+    }
+    internal bool Had(string table,PeerPermission actions)=>actions!=0&&
+        tableRights.TryGetValue(table,out var granted)&&(granted&actions)==actions;
 
     private static void ReadKey(ECDsa target,byte[] anchor){
         target.ImportSubjectPublicKeyInfo(anchor,out int used);

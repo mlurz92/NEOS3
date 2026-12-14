@@ -8,22 +8,27 @@ namespace Neos.PeerJournal;
 // policy synchronization exists yet, so only safe test-mode actions are exposed.
 public sealed class AuthorizedPeerData : IData {
     private readonly PeerModuleData data;
+    private readonly Journal journal;
     public PeerRoleSession Session {get;}
-    private static readonly HashSet<string> Restricted=new(StringComparer.Ordinal) {
+    internal static readonly HashSet<string> Restricted=new(StringComparer.Ordinal) {
         "areas","wards","staff","types","roles","makers","device_categories","devices","templates"
     };
 
     public AuthorizedPeerData(Journal journal,ECDsa device,PeerRoleSession session){
         session.DemandActive();
         if(journal.Network!=session.Network||Protocol.Identity(device)!=session.Device)throw PeerRoleSession.Denied();
+        this.journal=journal;
+        journal.DemandRole(session);
         Session=session;
-        data=new(journal,device,session.Sid,session.DemandActive);
+        data=new(journal,device,session.Sid,session.DemandActive,
+            journal.SecurityTag is null?null:session.AuthorizeEvent);
     }
     public bool MayRead(string table)=>Session.Has(table,PeerPermission.Read);
     public bool MayCreate(string table)=>MayMutate(table,PeerPermission.Create);
     public bool MayUpdate(string table)=>MayMutate(table,PeerPermission.Update);
     private bool MayMutate(string table,PeerPermission action)=>!Restricted.Contains(table)&&Session.Has(table,PeerPermission.Read|action);
     public void ValidateProjection(){Session.DemandActive();data.ValidateProjection();Session.DemandActive();}
+    public void SecurityStatus(){Session.DemandActive();journal.CheckSecurityStatus();Session.DemandActive();}
     public long Revision(){Session.DemandActive();return data.Revision();}
     private T WhileActive<T>(Func<T> query){var result=query();Session.DemandActive();return result;}
     public DataTable Read(string table,DateOnly? from=null,DateOnly? to=null){

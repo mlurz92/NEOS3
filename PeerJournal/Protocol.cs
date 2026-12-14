@@ -7,8 +7,10 @@ namespace Neos.PeerJournal;
 // Archaeology is deliberate: an operation may refer only to the same record in an older operation.
 public sealed record RecordEdit(Guid RecordId, string[] Parents, string? Value, bool IsResolution = false);
 public enum ChangePurpose { Edit, LegacyBootstrap }
+public sealed record PeerUserProof(string Sid,DateTimeOffset ClaimedAt,SignedPeerRole Role);
 public sealed record ChangeSet(int Protocol, Guid Network, string Device, Guid Nonce, RecordEdit[] Edits,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] ChangePurpose Purpose=ChangePurpose.Edit);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] ChangePurpose Purpose=ChangePurpose.Edit,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] PeerUserProof? UserProof=null);
 public sealed record SignedChange(byte[] Body, byte[] Signature);
 public sealed record JournalPageItem(long Sequence, SignedChange Change);
 public sealed record RecordHead(string Operation, string Device, string? Value);
@@ -28,10 +30,10 @@ public static class Protocol {
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
     internal static string CanonicalGuid(Guid id) => id.ToString("N");
     internal static bool IsHash(string? value) => value is { Length: 64 } && value.All(x => x is >= '0' and <= '9' or >= 'A' and <= 'F');
-    public static SignedChange Sign(Guid network, ECDsa key, IEnumerable<RecordEdit> edits,ChangePurpose purpose=ChangePurpose.Edit) {
+    public static SignedChange Sign(Guid network, ECDsa key, IEnumerable<RecordEdit> edits,ChangePurpose purpose=ChangePurpose.Edit,PeerUserProof? userProof=null) {
         var set = new ChangeSet(Version, network, Identity(key), Guid.NewGuid(), edits
             .Select(e => e with { Parents = e.Parents.Order(StringComparer.Ordinal).ToArray() })
-            .OrderBy(e => CanonicalGuid(e.RecordId), StringComparer.Ordinal).ToArray(),purpose);
+            .OrderBy(e => CanonicalGuid(e.RecordId), StringComparer.Ordinal).ToArray(),purpose,userProof);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(set);
         Validate(set, bytes);
         return new(bytes, key.SignData(bytes, HashAlgorithmName.SHA256));
@@ -56,7 +58,7 @@ public static class Protocol {
 
     private static void Validate(ChangeSet body, byte[] canonical) {
         if (body.Protocol != Version || !Enum.IsDefined(body.Purpose) || body.Network == Guid.Empty || body.Nonce == Guid.Empty || !IsHash(body.Device) ||
-            canonical.Length > MaxBody || body.Edits is not { Length: >0 and <=MaxEdits })
+            canonical.Length > MaxBody || body.Purpose==ChangePurpose.LegacyBootstrap&&body.UserProof is not null || body.Edits is not { Length: >0 and <=MaxEdits })
             throw new InvalidDataException("Unzulässige Peer-Änderung.");
         string? previous = null;
         foreach (var e in body.Edits) {
