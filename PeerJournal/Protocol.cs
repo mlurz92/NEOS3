@@ -24,7 +24,7 @@ public sealed record DeviceGrant(byte[] PublicKey, bool CanWrite, bool CanResolv
 public sealed class JournalConflict() : InvalidOperationException("Lokaler Stand hat sich geändert. Änderungen prüfen und erneut auswählen.");
 
 public static class Protocol {
-    public const int Version = 1, MaxBody = 64 * 1024, MaxEdits = 32, MaxParents = 16;
+    public const int Version = 1, MaxBody = 64 * 1024, MaxEdits = 32, MaxParents = 16, ReceivePageSize = 4;
 
     public static string Identity(ECDsa key) => Hash(key.ExportSubjectPublicKeyInfo());
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));

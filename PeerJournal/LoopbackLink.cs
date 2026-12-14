@@ -17,7 +17,7 @@ public sealed class PeerSecurityUpdate(SignedPeerRole manifest,long epoch,bool c
     public bool Conflict {get;}=conflict;
 }
 public static class LoopbackLink {
-    private const int PageSize = 4;
+    private const int PageSize = Protocol.ReceivePageSize;
     private const int MaxFrame = 400 * 1024;
     public sealed record PullCursor(string SourceCertificate, long Sequence, string? Anchor = null,string? Prefix = null);
     private sealed record Query(int Version, Guid Network, long After, string? Anchor, string? Prefix,long? Horizon,string? SecurityTag=null);
@@ -36,12 +36,12 @@ public static class LoopbackLink {
     }
 
     internal static Task ServeRegisteredAsync(TcpListener listener,Journal local,X509Certificate2 certificate,
-        IReadOnlyDictionary<string,IPAddress> allowed,CancellationToken cancellationToken) =>
+        IReadOnlyDictionary<string,IPAddress> allowed,SslStreamCertificateContext serverContext,CancellationToken cancellationToken) =>
         ServeCoreAsync(listener,local,certificate,address=>allowed.Values.Contains(address),
-            (address,pin)=>allowed.TryGetValue(pin,out var expected)&&expected.Equals(address),cancellationToken);
+            (address,pin)=>allowed.TryGetValue(pin,out var expected)&&expected.Equals(address),cancellationToken,serverContext);
 
     private static async Task ServeCoreAsync(TcpListener listener,Journal local,X509Certificate2 certificate,
-        Func<IPAddress,bool> addressAllowed,Func<IPAddress,string,bool> peerAllowed,CancellationToken cancellationToken) {
+        Func<IPAddress,bool> addressAllowed,Func<IPAddress,string,bool> peerAllowed,CancellationToken cancellationToken, SslStreamCertificateContext? serverContext=null) {
         ValidateLocal(certificate);
         using var client = await listener.AcceptTcpClientAsync(cancellationToken);
         if (client.Client.RemoteEndPoint is not IPEndPoint remoteEndpoint || !addressAllowed(remoteEndpoint.Address))
@@ -52,7 +52,7 @@ public static class LoopbackLink {
         bool Match(string pin)=>peerAllowed(remoteEndpoint.Address,pin);
         using var tls = new SslStream(client.GetStream(), false, (_, remote, _, _) => IsAllowed(remote, Match));
         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
-            ServerCertificateContext = SslStreamCertificateContext.Create(certificate,null,offline:true),
+            ServerCertificateContext = serverContext??SslStreamCertificateContext.Create(certificate,null,offline:true),
             ClientCertificateRequired = true,
             CertificateChainPolicy = PinnedLeafPolicy(),
             AllowTlsResume = false,
@@ -126,16 +126,18 @@ public static class LoopbackLink {
         long next = reply.Restart ? 0 : cursor.Sequence;
         string? anchor = reply.Restart ? null : cursor.Anchor;
         foreach (var item in reply.Items) {
-            if (item is null || item.Sequence <= next || item.Sequence > reply.Horizon || item.Change is null)
+            if (item is null || item.Sequence <= next || item.Sequence > reply.Horizon ||
+                item.Change?.Body is not {Length:>0 and <=Protocol.MaxBody})
                 throw new InvalidDataException("Ungültige Reihenfolge im Übertragungsfenster.");
-            // Every entry is persisted before returning the new cursor. After interruption
-            // the caller retains the prior cursor; idempotency makes the replay safe.
-            anchor = local.Receive(item.Change).Operation;
-            next = item.Sequence;
+            anchor=Protocol.Hash(item.Change.Body);
+            next=item.Sequence;
         }
         if (!ValidAnchor(next,anchor,reply.Prefix) || !reply.Restart && reply.Items.Length==0 &&
             !string.Equals(cursor.Prefix,reply.Prefix,StringComparison.Ordinal))
             throw new InvalidDataException("Ungültiger Prüfnachweis für die Übertragungsposition.");
+        // Page-level durability: invalid envelopes do not leave partial imports.
+        // On interruption the caller retains its prior cursor and replays idempotently.
+        if(reply.Items.Length>0)local.ReceivePage(reply.Items.Select(item=>item.Change).ToArray(),token);
         return new(cursor with { Sequence = next, Anchor = anchor, Prefix=reply.Prefix },reply.Horizon,reply.Complete,reply.Restart);
     }
 

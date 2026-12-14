@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -28,6 +29,7 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
     private readonly ConcurrentDictionary<string,LoopbackLink.PullCursor> cursors=new(StringComparer.Ordinal);
     private readonly TaskCompletionSource<Round> first=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task returning, reception;
+    private readonly SslStreamCertificateContext? serverContext;
     private readonly FileStream lease;
     private readonly TimeSpan period;
     private readonly object shutdown=new();
@@ -68,6 +70,7 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
             peers.Select(p=>p.Endpoint).Distinct().Count()!=peers.Length)
             throw new ArgumentException("Doppelter Fingerabdruck oder Endpunkt.");
         allowed=peers.ToDictionary(p=>p.CertificatePin,p=>p.Endpoint.Address,StringComparer.Ordinal);
+        serverContext=allowed.Count==0?null:SslStreamCertificateContext.Create(certificate,null,offline:true);
         listener=new(bind,port) { ExclusiveAddressUse=true };
         lease=new FileStream(journal.StoragePath+".peer.lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
         try { if (allowed.Count>0) listener.Start(16); }
@@ -81,7 +84,7 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
     private async Task ReceiveUntilClosed() {
         while (!lifetime.IsCancellationRequested) {
             try {
-                await LoopbackLink.ServeRegisteredAsync(listener,journal,certificate,allowed,lifetime.Token).ConfigureAwait(false);
+                await LoopbackLink.ServeRegisteredAsync(listener,journal,certificate,allowed,serverContext!,lifetime.Token).ConfigureAwait(false);
             } catch (Exception e) when (lifetime.IsCancellationRequested &&
                 e is OperationCanceledException or SocketException or ObjectDisposedException or InvalidOperationException) {
                 return;

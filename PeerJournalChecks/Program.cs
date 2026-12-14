@@ -74,6 +74,21 @@ try {
     Assert((ulong)a.Offer(0).Count == unchanged && a.Offer(0,1).Single().Sequence==1,
         "Abgewiesene Pakete nicht angeboten; Übertragung ist seitenweise möglich");
 
+    using(var pageProbe=Node("atomic-receive-page")){
+        var id1=Guid.NewGuid();var id2=Guid.NewGuid();
+        var valid=Protocol.Sign(network,ka,[new RecordEdit(id1,[],"DEMO erste Seite")]);
+        var forbidden=Protocol.Sign(network,ku,[new RecordEdit(id2,[],"DEMO nicht registriert")]);
+        Expect<UnauthorizedAccessException>(()=>pageProbe.ReceivePage([valid,forbidden]),
+            "Nicht autorisiertes Ereignis verwirft die ganze Übertragungsseite");
+        Assert(pageProbe.Offer(0).Count==0&&pageProbe.Inspect(id1).Heads.Length==0,
+            "Nicht bestätigte Übertragungsseite hinterlässt keine Teiländerung");
+        var valid2=Protocol.Sign(network,kb,[new RecordEdit(id2,[],"DEMO zweite Seite")]);
+        Assert(pageProbe.ReceivePage([valid,valid2]).All(x=>x.State==Receipt.Applied)&&pageProbe.Offer(0).Count==2,
+            "Gültige Übertragungsseite schreibt beide Ereignisse in einer gemeinsamen Transaktion");
+        Assert(pageProbe.ReceivePage([valid2,valid]).All(x=>x.AlreadyPresent)&&pageProbe.Offer(0).Count==2,
+            "Wiederholung einer ganzen Übertragungsseite bleibt idempotent");
+    }
+
     var path = Path.Combine(root, "legacy.sqlite");
     using (var sql = new SqliteConnection("Data Source="+path+";Pooling=False")) {
         sql.Open(); using var cmd = sql.CreateCommand();cmd.CommandText="CREATE TABLE legacy(v TEXT); INSERT INTO legacy VALUES('DEMO');";cmd.ExecuteNonQuery();

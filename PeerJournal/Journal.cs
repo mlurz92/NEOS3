@@ -173,18 +173,43 @@ public sealed partial class Journal : IDisposable {
         return result;
     }
 
-    public ImportResult Receive(SignedChange item) {
-        if (item.Body is not { Length: >0 and <=Protocol.MaxBody } || item.Signature is not { Length: 64 })
-            throw new InvalidDataException("Ungültige Größe der Peer-Änderung.");
-        var signed = new SignedChange(item.Body.ToArray(), item.Signature.ToArray());
-        var body = Protocol.Verify(signed, network, trust);
-        ValidateEnvelope(body);
-        using var c = Open();
-        using var tx = c.BeginTransaction();
+    public ImportResult Receive(SignedChange item)=>ReceivePage([item])[0];
+
+    // Verify the whole bounded wire page before acquiring the writer lock.
+    // A single durable commit acknowledges the page; failed or interrupted pages can be replayed.
+    public IReadOnlyList<ImportResult> ReceivePage(IReadOnlyList<SignedChange> page,CancellationToken cancel=default) {
+        ArgumentNullException.ThrowIfNull(page);
+        if(page.Count>Protocol.ReceivePageSize)throw new InvalidDataException("Zu viele Vorgänge in der Peer-Seite.");
+        if(page.Count==0)return [];
+        var verified=new (SignedChange Wire,ChangeSet Body)[page.Count];
+        for(int i=0;i<verified.Length;i++){
+            cancel.ThrowIfCancellationRequested();
+            var item=page[i];
+            if(item?.Body is not {Length:>0 and <=Protocol.MaxBody}||item.Signature is not {Length:64})
+                throw new InvalidDataException("Ungültige Größe der Peer-Änderung.");
+            var wire=new SignedChange(item.Body.ToArray(),item.Signature.ToArray());
+            var body=Protocol.Verify(wire,network,trust);
+            ValidateEnvelope(body);
+            verified[i]=(wire,body);
+        }
+        using var c=Open();
+        using var tx=c.BeginTransaction();
         DemandPersistedSecurity(c,tx);
-        var result = Insert(c, tx, signed, body);
+        var results=new ImportResult[verified.Length];
+        for(int i=0;i<verified.Length;i++){
+            cancel.ThrowIfCancellationRequested();
+            var (wire,body)=verified[i];
+            results[i]=Insert(c,tx,wire,body,drain:false);
+        }
+        Drain(c,tx);
+        // Later occurrences/parents in this page may have changed a previous pending receipt.
+        for(int i=0;i<results.Length;i++) {
+            using var state=Cmd(c,tx,"SELECT state FROM ops WHERE id=$id;",("$id",results[i].Operation));
+            results[i]=results[i] with {State=(Receipt)(long)state.ExecuteScalar()!};
+        }
+        cancel.ThrowIfCancellationRequested();
         tx.Commit();
-        return result;
+        return Array.AsReadOnly(results);
     }
 
     internal bool ImportGenesis(ECDsa key, Guid manifestId, string manifest, IReadOnlyList<RecordEdit> records) {
@@ -313,14 +338,14 @@ public sealed partial class Journal : IDisposable {
         return Convert.ToHexString(digest.GetHashAndReset());
     }
 
-    private ImportResult Insert(SqliteConnection c, SqliteTransaction tx, SignedChange signed, ChangeSet parsed) {
+    private ImportResult Insert(SqliteConnection c, SqliteTransaction tx, SignedChange signed, ChangeSet parsed,bool drain=true) {
         string id = Protocol.Hash(signed.Body);
         using var m = Cmd(c, tx, "INSERT INTO ops(id,body,signature,state) VALUES($id,$body,$signature,0) ON CONFLICT(id) DO NOTHING;",
             ("$id", id), ("$body", signed.Body), ("$signature", signed.Signature));
         bool duplicate = m.ExecuteNonQuery() == 0;
         if (!duplicate) {
             Advance(c, tx, id, parsed);
-            Drain(c, tx);
+            if(drain)Drain(c, tx);
         }
         using var read = Cmd(c, tx, "SELECT state FROM ops WHERE id=$id;", ("$id", id));
         return new(id, (Receipt)(long)read.ExecuteScalar()!, duplicate);
