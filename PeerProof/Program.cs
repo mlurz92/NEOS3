@@ -55,6 +55,7 @@ CancellationToken? uncertain = null;
 while (await Console.In.ReadLineAsync(stopping.Token) is { } line)
 {
     if (line == "quit") break;
+    bool submitted = false;
     try
     {
         if (line == "status")
@@ -65,6 +66,20 @@ while (await Console.In.ReadLineAsync(stopping.Token) is { } line)
                 sha = bytes.Length == 0 ? "" : Convert.ToHexString(SHA256.HashData(bytes)) });
             continue;
         }
+        if (line == "ready")
+        {
+            var leader = raft.LeadershipToken;
+            if (leader.IsCancellationRequested)
+            {
+                Reply(new { ok = false });
+                continue;
+            }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(leader, stopping.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            await raft.ApplyReadBarrierAsync(timeout.Token);
+            Reply(new { ok = !leader.IsCancellationRequested });
+            continue;
+        }
         if (!line.StartsWith("write ", StringComparison.Ordinal)) throw new ArgumentException("Unknown test command.");
         var title = line["write ".Length..];
         if (!title.StartsWith("DEMO-", StringComparison.Ordinal) || title.Length > 60)
@@ -72,7 +87,7 @@ while (await Console.In.ReadLineAsync(stopping.Token) is { } line)
         var leadership = raft.LeadershipToken;
         if (leadership.IsCancellationRequested || uncertain == leadership)
         {
-            Reply(new { ok = false, reason = "not-safe-to-write" });
+            Reply(new { ok = false, reason = "not-safe-to-write", submitted });
             continue;
         }
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(leadership, stopping.Token);
@@ -82,13 +97,14 @@ while (await Console.In.ReadLineAsync(stopping.Token) is { } line)
         // From here an interrupted submission has an unknown outcome. Never base another
         // full-image mutation on this leadership again until a new term establishes its state.
         uncertain = leadership;
+        submitted = true;
         await raft.ReplicateAsync(next, token: limit.Token);
         uncertain = null;
         Reply(new { ok = true, sha = Convert.ToHexString(SHA256.HashData(next)) });
     }
     catch (Exception e)
     {
-        Reply(new { ok = false, reason = e.GetType().Name });
+        Reply(new { ok = false, reason = e.GetType().Name, submitted });
     }
 }
 await raft.StopAsync(CancellationToken.None);

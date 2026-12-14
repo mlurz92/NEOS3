@@ -1,4 +1,5 @@
 """Three independent processes, disposable storage, loopback only."""
+from contextlib import closing
 import hashlib
 import json
 import pathlib
@@ -60,20 +61,33 @@ def exercise(binary, assembly):
         def election():
             # Node 0 is a valid result, so wrap it in a tuple.
             leaders = [i for i in nodes if ask(i, "status")["local"]]
-            return tuple(leaders) if len(leaders) == 1 else None
+            return tuple(leaders) if len(leaders) == 1 and ask(leaders[0], "ready")["ok"] else None
+        def submit(i, text):
+            def attempt():
+                result = ask(i, "write " + text)
+                if result["ok"]:
+                    return result
+                # Do not retry mutations that reached ReplicateAsync. An interruption
+                # while establishing a leadership read barrier is safe to retry.
+                if (not result["submitted"] and result["reason"] in
+                        {"PendingTaskInterruptedException", "NotLeaderException",
+                         "OperationCanceledException", "not-safe-to-write"}):
+                    return None
+                raise AssertionError(result)
+            return wait_for(attempt)
         def converges(sha):
             return all(ask(i, "status")["sha"] == sha for i in nodes)
         def inspect(i, sha, titles):
             path = dirs[i] / "replica.sqlite"
             assert hashlib.sha256(path.read_bytes()).hexdigest().upper() == sha
-            with sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
                 assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 assert [v[0] for v in db.execute("SELECT title FROM tasks ORDER BY id")] == titles
         try:
             for i in range(3):
                 start(i)
             (lead,) = wait_for(election)
-            first = ask(lead, "write DEMO-erster-Stand")
+            first = submit(lead, "DEMO-erster-Stand")
             assert first["ok"], first
             wait_for(lambda: converges(first["sha"]))
             for i in nodes:
@@ -83,7 +97,7 @@ def exercise(binary, assembly):
             kill(lead)
             (next_lead,) = wait_for(election)
             assert next_lead != lead
-            second = ask(next_lead, "write DEMO-nach-Failover")
+            second = submit(next_lead, "DEMO-nach-Failover")
             assert second["ok"], second
             wait_for(lambda: converges(second["sha"]))
             start(lead)
@@ -118,7 +132,7 @@ def exercise(binary, assembly):
             latest = second
             for n in range(10):
                 titles.append(f"DEMO-Nachlauf-{n}")
-                latest = ask(active, "write " + titles[-1])
+                latest = submit(active, titles[-1])
                 assert latest["ok"], latest
             start(joining)
             wait_for(lambda: converges(latest["sha"]), timeout=25)
