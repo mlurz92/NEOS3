@@ -49,7 +49,11 @@ try {
     using var read=watcher.CreateCommand();read.Transaction=pinned;read.CommandText="SELECT count(*) FROM heads;";
     _=read.ExecuteScalar();
     active.Publish(identity,new RecordEdit(row,[active.Inspect(row).Heads.Single().Operation],later));
-    var wal=File.ReadAllBytes(path+"-wal");
+    // The writer is closed and the read transaction pins the fixture WAL. On
+    // Windows the raw observer must also share write access with SQLite's handle.
+    using var walFile=new FileStream(path+"-wal",FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+    var wal=new byte[checked((int)walFile.Length)];
+    walFile.ReadExactly(wal);
     Check(wal.Length>32&&!Contains(wal,later)&&!Contains(wal,marker),"Aktives WAL enthält keine synthetischen Inhalte im Klartext");
     pinned.Commit();
    }
