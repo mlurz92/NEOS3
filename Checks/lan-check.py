@@ -110,6 +110,17 @@ def run(dotnet, assembly):
                 assert [x for x in payload if x['key']['table']=='interventions'][0]['payload'] is None
                 assert 'dob' not in [x for x in payload if x['key']['table']=='patients'][0]['payload']['columns']
                 print(f'OK Acht LAN-Ansichten in einer TLS-Anfrage ({elapsed:.1f} ms Loopback, synthetisch)')
+                refreshed=call('a','read',table='appointments')[1]
+                row=dict(zip(refreshed['columns'],refreshed['rows'][0]))
+                block=[dict(id=row['id'], revision=row['rev'], values={'notes':'DEMO Block'})]
+                data=dict(table='appointments', operationId=str(uuid.uuid4()), batch=block)
+                assert call('reader','batch',**data)[0]==403
+                assert call('a','batch',**data)==(200,1)
+                assert call('a','batch',**data)==(200,1)
+                after_block=call('a','read',table='appointments')[1]
+                actual=dict(zip(after_block['columns'],after_block['rows'][0]))
+                assert actual['rev']==row['rev']+1 and actual['notes']=='DEMO Block'
+                print('OK LAN-Block hat eigene Rechte und einmalige Revision')
                 try:
                     code,_=call(None,'version')
                     assert code in (401,403),code

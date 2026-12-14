@@ -75,6 +75,7 @@ app.MapPost("/neos/demo",(HttpContext http,Request req)=>{
    "export" when user.Export&&Is("admin","research","clinical")=>Results.Json(GridWire.Pack(store.ExportAggregate())),
    "copyweek" when Is("admin","plan","clinical")&&req.From.HasValue=>Results.Json(store.CopyWeek(req.From.Value,req.Template,Operation())),
    "save" when req.Table is not null&&req.Fields is not null&&CanWrite(req.Table)=>Saved(),
+   "batch" when req.Table is not null&&req.Batch is not null&&CanWrite(req.Table)=>Results.Json(store.SaveBatch(req.Table,req.Batch,Operation())),
    "delete" when req.Table is not null&&req.Id.HasValue&&CanWrite(req.Table)=>Deleted(),
    _=>Results.StatusCode(403),
   };

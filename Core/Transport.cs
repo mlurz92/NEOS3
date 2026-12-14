@@ -9,6 +9,7 @@ using System.Text.Json;
 namespace Neos;
 public interface IData {
  void Save(string table,long? id,long expected,IReadOnlyDictionary<string,string?> fields);
+ int SaveBatch(string table,IReadOnlyList<BatchRow> rows);
  void Delete(string table,long id,long expected);
  DataTable Read(string table, DateOnly? from=null, DateOnly? to=null);
  DataTable Audit();
@@ -19,7 +20,7 @@ public interface IData {
  void Backup(string destination);
 }
 public sealed record StudyFilter(int? MinAge=null,int? MaxAge=null,long? Type=null,long? Staff=null,long? Role=null);
-public sealed record Request(string Op, string? Table=null,long? Id=null,long Rev=0,Dictionary<string,string?>? Fields=null,DateOnly? From=null,DateOnly? To=null,string Word="",string Include="",string Exclude="",string Template="",Guid? OperationId=null,ReadKey[]? Views=null,StudyFilter? Study=null);
+public sealed record Request(string Op, string? Table=null,long? Id=null,long Rev=0,Dictionary<string,string?>? Fields=null,DateOnly? From=null,DateOnly? To=null,string Word="",string Include="",string Exclude="",string Template="",Guid? OperationId=null,ReadKey[]? Views=null,StudyFilter? Study=null,BatchRow[]? Batch=null);
 public sealed record ReadKey(string Table,DateOnly? From=null,DateOnly? To=null);
 public sealed record ReadView(ReadKey Key,GridWire? Payload,bool MayWrite=false);
 public sealed record GridWire(string[] Columns, object?[][] Rows) {
@@ -68,7 +69,7 @@ public sealed class LanStore: IData,IDisposable {
  }
  T Call<T>(Request req) {
   // Retrying a mutation is safe only with the exact same operation identifier and body.
-  if(req.Op is "save" or "delete" or "copyweek")req=req with{OperationId=Guid.NewGuid()};
+  if(req.Op is "save" or "delete" or "copyweek" or "batch")req=req with{OperationId=Guid.NewGuid()};
   int attempts=req.OperationId.HasValue?2:1;
   for(int i=0;;i++){
    try {
@@ -85,6 +86,7 @@ public sealed class LanStore: IData,IDisposable {
  }
  public long Version()=>Call<long>(new("version"));
  public void Save(string table,long? id,long expected,IReadOnlyDictionary<string,string?> fields)=>Call<bool>(new("save",table,id,expected,new(fields)));
+ public int SaveBatch(string table,IReadOnlyList<BatchRow> rows)=>Call<int>(new("batch",table,Batch:rows.ToArray()));
  public void Delete(string table,long id,long expected)=>Call<bool>(new("delete",table,id,expected));
  public DataTable Read(string table,DateOnly? from=null,DateOnly? to=null)=>Call<GridWire>(new("read",table,From:from,To:to)).Unpack();
  public DataTable Audit()=>Call<GridWire>(new("audit")).Unpack();
