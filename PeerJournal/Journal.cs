@@ -59,11 +59,47 @@ public sealed class Journal {
         if (!Equals(journal.ExecuteScalar(), "wal")) throw new IOException("Dauerhaftes lokales WAL konnte nicht aktiviert werden.");
     }
 
-    public ImportResult Publish(ECDsa key, params RecordEdit[] edits) {
+    internal sealed record Snapshot(long Sequence,Unsettled Unsettled,RecordState[] Records,ChangeSet[] Genesis);
+    internal Snapshot ReadSnapshot() {
+        using var c=Open();
+        using var tx=c.BeginTransaction(deferred:true);
+        using var maximum=Cmd(c,tx,"SELECT COALESCE(MAX(seq),0) FROM ops;");
+        long sequence=(long)maximum.ExecuteScalar()!;
+        using var flags=Cmd(c,tx,"SELECT COUNT(CASE WHEN state=0 THEN 1 END),COUNT(CASE WHEN state=2 THEN 1 END) FROM ops;");
+        Unsettled unsettled;
+        using(var reader=flags.ExecuteReader()){
+            reader.Read();unsettled=new(reader.GetInt32(0),reader.GetInt32(1));
+        }
+        var records=new Dictionary<Guid,List<RecordHead>>();
+        using(var read=Cmd(c,tx,"SELECT record,op,device,value FROM heads ORDER BY record,op;"))
+        using(var r=read.ExecuteReader()){
+            while(r.Read()){
+                var id=Guid.ParseExact(r.GetString(0),"N");
+                if(!records.TryGetValue(id,out var group))records[id]=group=[];
+                group.Add(new(r.GetString(1),r.GetString(2),r.IsDBNull(3)?null:r.GetString(3)));
+            }
+        }
+        var genesis=new List<ChangeSet>();
+        using(var read=Cmd(c,tx,"SELECT body FROM ops WHERE state=1 ORDER BY id;"))
+        using(var r=read.ExecuteReader()){
+            while(r.Read()){
+                var change=JsonSerializer.Deserialize<ChangeSet>((byte[])r[0])!;
+                if(change.Purpose==ChangePurpose.LegacyBootstrap)genesis.Add(change);
+            }
+        }
+        tx.Commit();
+        return new(sequence,unsettled,records.Select(x=>new RecordState(x.Key,x.Value.ToArray())).ToArray(),genesis.ToArray());
+    }
+    public ImportResult Publish(ECDsa key, params RecordEdit[] edits)=>PublishAt(key,null,edits);
+    internal ImportResult PublishAt(ECDsa key,long? sequence, params RecordEdit[] edits) {
         var signed = Protocol.Sign(network, key, edits);
         var body = Protocol.Verify(signed, network, trust);
         using var c = Open();
         using var tx = c.BeginTransaction();
+        if(sequence.HasValue){
+            using var check=Cmd(c,tx,"SELECT COALESCE(MAX(seq),0) FROM ops;");
+            if((long)check.ExecuteScalar()!!=sequence.Value)throw new JournalConflict();
+        }
         foreach (var edit in body.Edits) {
             var current = Heads(c, tx, edit.RecordId).Select(h => h.Operation).ToArray();
             // Very wide conflicts may exceed the signed-packet parent limit. Resolve

@@ -11,12 +11,12 @@ public static class LegacyMigration {
     static ReadOnlySpan<byte> Magic=>"NEOS-MIG01"u8;
     public sealed record TableInventory(string Table,int Rows,int Links);
     public sealed record Preview(Guid Network,Guid Source,int Schema,string Digest,TableInventory[] Tables);
-    private sealed record Cell(string Name,long? Number,string? Text,Guid? Reference,string? ParentTable);
-    private sealed record LegacyRow(Guid Id,string Table,Cell[] Cells);
-    private sealed record Image(Guid Network,Guid Source,int Schema,TableInventory[] Tables,LegacyRow[] Rows);
-    private sealed record Column(string Name,string Type,bool NotNull,int Key);
-    private sealed record Shape(Column[] Columns,Dictionary<string,string> Links);
-    private sealed record Manifest(string Type,Guid Network,Guid Source,int Schema,int Rows,string Digest);
+    internal sealed record Cell(string Name,long? Number,string? Text,Guid? Reference,string? ParentTable);
+    internal sealed record LegacyRow(Guid Id,string Table,Cell[] Cells);
+    internal sealed record Image(Guid Network,Guid Source,int Schema,TableInventory[] Tables,LegacyRow[] Rows);
+    internal sealed record Column(string Name,string Type,bool NotNull,int Key);
+    internal sealed record Shape(Column[] Columns,Dictionary<string,string> Links);
+    internal sealed record Manifest(string Type,Guid Network,Guid Source,int Schema,int Rows,string Digest);
 
     public static Preview Inspect(string source,Guid network,Guid sourceNamespace) {
         var image=ReadSource(source,network,sourceNamespace);
@@ -142,7 +142,7 @@ public static class LegacyMigration {
         return new(network,sourceNamespace,schema,inventory.ToArray(),rows.ToArray());
     }
 
-    private static SqliteConnection Expected(int version) {
+    internal static SqliteConnection Expected(int version) {
         var c=new SqliteConnection("Data Source=:memory:");c.Open();
         try{
             var assembly=typeof(Neos.Store).Assembly;
@@ -155,7 +155,7 @@ public static class LegacyMigration {
         }catch{c.Dispose();throw;}
     }
 
-    private static string[] Tables(SqliteConnection c,SqliteTransaction? tx){
+    internal static string[] Tables(SqliteConnection c,SqliteTransaction? tx){
         using var query=Command(c,tx,"SELECT name,sql FROM sqlite_schema WHERE type IN ('table','view') AND substr(name,1,7) <> 'sqlite_' ORDER BY name COLLATE BINARY;");
         using var r=query.ExecuteReader();
         var tables=new List<string>();
@@ -166,7 +166,7 @@ public static class LegacyMigration {
         }
         return tables.ToArray();
     }
-    private static Shape Describe(SqliteConnection c,SqliteTransaction? tx,string table) {
+    internal static Shape Describe(SqliteConnection c,SqliteTransaction? tx,string table) {
         var cols=new List<Column>();
         using(var cmd=Command(c,tx,"SELECT name,type,[notnull],pk,hidden FROM pragma_table_xinfo($table) ORDER BY cid;",table))
         using(var r=cmd.ExecuteReader()){
@@ -191,7 +191,7 @@ public static class LegacyMigration {
         if(table is not null)m.Parameters.AddWithValue("$table",table);
         return m;
     }
-    private static string Quote(string id)=>"\""+id.Replace("\"","\"\"")+"\"";
+    internal static string Quote(string id)=>"\""+id.Replace("\"","\"\"")+"\"";
     private static byte[] Encode(Image image){
         var bytes=JsonSerializer.SerializeToUtf8Bytes(image);
         if(bytes.Length<=MaxImage)return bytes;

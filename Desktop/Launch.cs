@@ -33,6 +33,8 @@ internal static class Launch {
    }catch(Exception e){File.WriteAllText(result,"FAILED: "+e);return 3;}
    finally{try{Directory.Delete(temp,true);}catch(IOException){}}
   }
+  if(args is ["--peer-modules-smoke",var moduleResult]&&Path.GetFileName(moduleResult)=="neos-peer-modules-smoke.txt")
+   return PeerModuleShell.Smoke(app,moduleResult);
   if(args is ["--peer-demo"])return PeerTrialWindow.Run(app,null);
   if(args is ["--peer-window-smoke",var peerResult]&&Path.GetFileName(peerResult)=="neos-peer-ui-smoke.txt")
    return PeerTrialWindow.Run(app,peerResult);
@@ -86,7 +88,7 @@ internal sealed class MainWindow:Window {
   title.Children.Add(Text("Klinik für Neuroradiologie  |  Klinikum St. Georg Leipzig",13,Deep));At(header,title,0,1);
   if(Artwork("header.png",150,86) is Image brain){brain.Opacity=.35;brain.HorizontalAlignment=HorizontalAlignment.Right;brain.Margin=new(0,0,35,0);At(header,brain,0,1);}
   var who=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new(8,0,8,0)};
-  who.Children.Add(Text(DateTime.Today.ToString("ddd, dd.MM.yyyy",CultureInfo.GetCultureInfo("de-DE")),13,Paper,true));who.Children.Add(Text(lan is not null?"KLINIKNETZ-TEST · FIKTIVE DATEN":"EINZELPLATZ · FIKTIVE DATEN",11,Paper,true));At(header,who,0,2);
+  who.Children.Add(Text(DateTime.Today.ToString("ddd, dd.MM.yyyy",CultureInfo.GetCultureInfo("de-DE")),13,Paper,true));who.Children.Add(Text(data is Neos.PeerJournal.PeerModuleData?"PEER-MODULTEST · FIKTIVE DATEN":lan is not null?"KLINIKNETZ-TEST · FIKTIVE DATEN":"EINZELPLATZ · FIKTIVE DATEN",11,Paper,true));At(header,who,0,2);
   At(root,header);Grid.SetColumnSpan(header,2);
   var rail=new DockPanel{Background=new LinearGradientBrush(System.Windows.Media.Color.FromRgb(10,37,62),System.Windows.Media.Color.FromRgb(12,56,85),90),LastChildFill=true};
   if(Artwork("sidebar.png",136,136) is Image side){side.Opacity=.55;side.Margin=new(12);DockPanel.SetDock(side,Dock.Bottom);rail.Children.Add(side);}

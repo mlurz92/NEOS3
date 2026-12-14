@@ -42,9 +42,27 @@ public static class Model {
 }
 public sealed class Store: IData {
  readonly string path, actor;
+ readonly string? memoryConnection;
  public Store(string path,string actor) {this.path=Path.GetFullPath(path);this.actor=actor;}
+ private Store(string source,string actor,bool memory) {
+   path=source;this.actor=actor;
+   memoryConnection=new SqliteConnectionStringBuilder{DataSource=source,Mode=SqliteOpenMode.Memory,
+      Cache=SqliteCacheMode.Shared,ForeignKeys=true,Pooling=false,DefaultTimeout=5}.ToString();
+ }
+ public sealed class ProjectionWorkspace:IDisposable {
+   readonly SqliteConnection anchor;
+   public Store Data {get;}
+   internal ProjectionWorkspace(Store data){
+     Data=data;anchor=Data.Open();
+     try{Data.Initialize();}catch{anchor.Dispose();throw;}
+   }
+   public SqliteConnection OpenConnection()=>Data.Open();
+   public void Dispose()=>anchor.Dispose();
+ }
+ public static ProjectionWorkspace CreateProjection(string actor)=>new(new Store("neos-projection-"+Guid.NewGuid().ToString("N"),actor,true));
  SqliteConnection Open(string? other=null) {
-   var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=other??path,ForeignKeys=true,Pooling=false,DefaultTimeout=5}.ToString());
+   var c=new SqliteConnection(other is null&&memoryConnection is not null?memoryConnection:
+      new SqliteConnectionStringBuilder{DataSource=other??path,ForeignKeys=true,Pooling=false,DefaultTimeout=5}.ToString());
    c.Open();return c;
  }
  static SqliteCommand Cmd(SqliteConnection c,string sql,SqliteTransaction? tx=null,params (string Name,object? Value)[] p) {
@@ -53,7 +71,7 @@ public sealed class Store: IData {
    return m;
  }
  public void Initialize() {
-   Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+   if(memoryConnection is null)Directory.CreateDirectory(Path.GetDirectoryName(path)!);
    using var c=Open();
    using(var wal=Cmd(c,"PRAGMA journal_mode=WAL;"))wal.ExecuteScalar();
    using var tx=c.BeginTransaction();
@@ -234,7 +252,7 @@ public sealed class Store: IData {
    Log(c,tx,"Export erzeugt","Jahresaggregate",0,null,JsonSerializer.Serialize(new{rows=t.Rows.Count}));
    tx.Commit();return t;
  }
- public DataTable Audit()=>Select("SELECT at, actor, kind, entity, target FROM audit ORDER BY id DESC LIMIT 300");
+ public DataTable Audit()=>Select("SELECT at, actor, kind, entity, target FROM audit ORDER BY at DESC,id DESC LIMIT 300");
  public long Version(){using var c=Open();using var m=Cmd(c,"SELECT COALESCE(MAX(id),0) FROM audit WHERE kind<>'Export erzeugt'");return (long)m.ExecuteScalar()!;}
  public DataTable Overlaps(DateOnly date)=>Select("""
  SELECT a.id, b.id AS other, a.start, b.start AS other_start, a.area_id=b.area_id AS room,

@@ -318,14 +318,14 @@ internal sealed class PeerTrial : IDisposable {
    Directory.Delete(folder,true);
   }
  }
- static int[] Ports(){
+ internal static int[] Ports(){
   var sockets=new[]{new TcpListener(IPAddress.Loopback,0),new TcpListener(IPAddress.Loopback,0)};
   try{
    foreach(var x in sockets)x.Start();
    return sockets.Select(x=>((IPEndPoint)x.LocalEndpoint).Port).ToArray();
   }finally{foreach(var x in sockets)x.Stop();}
  }
- static X509Certificate2 Cert(){
+ internal static X509Certificate2 Cert(){
   using var rsa=RSA.Create(2048);
   var req=new CertificateRequest("CN=NEOS-WPF-Loopback-Test",rsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
   using var cert=req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-3),DateTimeOffset.UtcNow.AddHours(2));

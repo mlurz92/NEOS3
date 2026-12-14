@@ -135,7 +135,8 @@
     {
       "id": "P25",
       "expected": "Dubletten und referenzielle Beziehungen",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Stabile Patienten-/Fall-/Termin-/Materialbezüge im Test; vollständige Dubletten- und Merge-Abnahme offen."
     },
     {
       "id": "P26",
@@ -187,7 +188,8 @@
     {
       "id": "P35",
       "expected": "Konsistente Statistiken und Exporte",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Lesesnapshot und Konsistenz der synthetischen Auswertung, Audit bei Jahresaggregat; vollständige statistische Szenarien offen."
     },
     {
       "id": "P36",
@@ -347,12 +349,14 @@
     {
       "id": "S20",
       "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 20",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Begrenzte relationale Peer-Projektion im Speicher; vollständige persistente und geschützte Fachreplik nicht freigegeben."
     },
     {
       "id": "S21",
       "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 21",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Replizierte Fachaktionen mit gemeinsamem Adapter im fiktiven Test; keine Abnahme des Klinikbetriebs."
     },
     {
       "id": "S22",
