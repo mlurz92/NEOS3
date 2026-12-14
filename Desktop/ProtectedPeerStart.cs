@@ -20,9 +20,9 @@ internal static class ProtectedPeerStart {
  const string TestDomain="neos3-protected-synthetic-v1";
  internal sealed record Profile(string Domain,Guid Network,string TlsCertificate,string AuthorCertificate,int Port,
      LocalPeerRuntime.Peer[] Registered,DeviceGrant[] DeviceGrants,string? BindAddress=null,
-     SignedPeerRole? UserRole=null,byte[]? ItAnchor=null,byte[]? SecurityAnchor=null,long MinimumRoleEpoch=0,SignedPeerRole? SecurityManifest=null,string? BackupFolder=null,int BackupIntervalHours=24);
+     SignedPeerRole? UserRole=null,byte[]? ItAnchor=null,byte[]? SecurityAnchor=null,long MinimumRoleEpoch=0,SignedPeerRole? SecurityManifest=null,string? BackupFolder=null,int BackupIntervalHours=24,bool RequireVerifiedFreshness=true);
  private sealed record Session(Journal Journal,LocalPeerRuntime Runtime,AuthorizedPeerData Data,ECDsa Author,
-     X509Certificate2 SigningCertificate,X509Certificate2 TlsCertificate,ProtectedPeerBackup? Backup):IAsyncDisposable {
+     X509Certificate2 SigningCertificate,X509Certificate2 TlsCertificate,ProtectedPeerBackup? Backup,PeerOfflineGuard? Freshness):IAsyncDisposable {
     public async ValueTask DisposeAsync(){
      Data.Session.End();
      try{try{if(Backup is not null)await Backup.DisposeAsync().ConfigureAwait(false);}
@@ -56,6 +56,13 @@ internal static class ProtectedPeerStart {
        return;
       }
       if(cancellation.IsCancellationRequested)return;
+      if(session.Freshness is not null){
+       try{session.Freshness.Observe(round);session.Freshness.Demand();}
+       catch(UnauthorizedAccessException){
+        notice.Text="Kein gültiger Peer-Frischenachweis. Ohne verifizierten Abgleich oder nach Ablauf von 72 Stunden bleibt der Fachzugriff gesperrt.";
+        return;
+       }
+      }
       if(round.AllConfiguredHorizonsReached){ShowModuleWindow(session);return;}
       notice.Text="Kein vollständiger Abgleich mit den konfigurierten Test-Peers. Der lokale Stand ist verschlüsselt, aber nur für fiktive Daten.";
       proceed.Visibility=Visibility.Visible;
@@ -74,7 +81,7 @@ internal static class ProtectedPeerStart {
      if(!session.Data.Session.IsActive){proceed.Visibility=Visibility.Collapsed;notice.Text="Sitzung abgelaufen. NEOS erneut starten.";return;}
 
      var window=new MainWindow(session.Data,session.Runtime){Title="NEOS3 · Geschützter Peer-Test · Fiktive Daten"};
-     ProtectWindowSession(app,window,session.Data,session.Runtime);
+     ProtectWindowSession(app,window,session.Data,session.Runtime,session.Freshness);
      if(session.Backup is { } backup){
        backup.Start();
        string title=window.Title;
@@ -98,7 +105,7 @@ internal static class ProtectedPeerStart {
     }
  }
 
- private static void ProtectWindowSession(Application app,Window window,AuthorizedPeerData data,LocalPeerRuntime runtime){
+ private static void ProtectWindowSession(Application app,Window window,AuthorizedPeerData data,LocalPeerRuntime runtime,PeerOfflineGuard? freshness=null){
     var role=data.Session;
     long lastInput=Stopwatch.GetTimestamp();
     var timer=new DispatcherTimer(DispatcherPriority.Send){Interval=TimeSpan.FromSeconds(1)};
@@ -128,7 +135,10 @@ internal static class ProtectedPeerStart {
      if(runtime.RequiresRestart||!role.IsActive||Stopwatch.GetElapsedTime(lastInput)>=TimeSpan.FromMinutes(10)){CloseProtected();return;}
      if(checking)return;
      checking=true;
-     try{await Task.Run(data.SecurityStatus);}
+     try{await Task.Run(()=>{
+      if(freshness is not null){freshness.Observe(runtime.LastCompletedRound);freshness.Checkpoint();}
+      data.SecurityStatus();
+     });}
      catch(UnauthorizedAccessException){CloseProtected();}
      catch(Exception){CloseProtected();}
      finally{checking=false;}
@@ -171,7 +181,7 @@ internal static class ProtectedPeerStart {
      }
      var profile=new Profile(TestDomain,network,Pin(tls),Pin(signer),port,[],grants,"127.0.0.1",
        Sign(role),it.ExportSubjectPublicKeyInfo(),security.ExportSubjectPublicKeyInfo(),1,
-       Sign(new PeerSecurityDocument(PeerSecurityPolicy.Domain,network,1,[],now.AddMinutes(-1),now.AddHours(1))),backupRoot);
+       Sign(new PeerSecurityDocument(PeerSecurityPolicy.Domain,network,1,[],now.AddMinutes(-1),now.AddHours(1))),backupRoot,RequireVerifiedFreshness:false);
      void SaveProfile(Profile p){
        var clean=JsonSerializer.SerializeToUtf8Bytes(p);
        try{File.WriteAllBytes(Path.Combine(root,"activation.dpapi"),
@@ -257,6 +267,14 @@ internal static class ProtectedPeerStart {
          profile.ItAnchor!,profile.SecurityAnchor!,network).Epoch!=2)
        throw new InvalidOperationException("Zwischengespeicherte Richtlinie wurde nicht übernommen.");
      lines.Add("OK Geschützter Start: DPAPI-Ablage stellt die signierte neuere Richtlinie beim Start bereit");
+     var tag=PeerSecurityPolicy.Verify(renewal,profile.ItAnchor!,profile.SecurityAnchor!,network).Tag;
+     var guard=ProtectedPeerFreshness.Open(root,network,Protocol.Identity(author),tag);
+     try{guard.Demand();throw new InvalidOperationException("Erststart ohne bestätigten Peer war möglich.");}
+     catch(UnauthorizedAccessException){}
+     guard.Observe(new(DateTimeOffset.UtcNow,new(0,0),[new(Pin(tls),LocalPeerRuntime.Contact.HorizonReached,0)]));
+     ProtectedPeerFreshness.Open(root,network,Protocol.Identity(author),tag).Demand();
+     lines.Add("OK Geschützter Start: Peer-Frischenachweis bleibt nach Neuöffnung in separater DPAPI-Datei erhalten");
+
      File.WriteAllLines(report,lines);return 0;
     }catch(Exception e){File.WriteAllText(report,"FAILED: "+e);return 2;}
     finally{Directory.Delete(root,true);Directory.Delete(backupRoot,true);}
@@ -298,14 +316,15 @@ internal static class ProtectedPeerStart {
      byte[] key=WindowsPeerKey.Read(Path.Combine(root,"peer.key.dpapi"),profile.Network);
      try{journal=Journal.OpenEncrypted(database,profile.Network,profile.DeviceGrants,key,requireExisting:true,securityPolicy:policy);}
      finally{CryptographicOperations.ZeroMemory(key);}
-     var data=new AuthorizedPeerData(journal,author,role);
+     var freshness=profile.RequireVerifiedFreshness?ProtectedPeerFreshness.Open(root,profile.Network,Protocol.Identity(author),policy.Tag):null;
+     var data=new AuthorizedPeerData(journal,author,role,freshness is null?null:freshness.Demand);
      // Refuse to show an unverified bootstrap, an empty standby, or a projected conflict.
      data.ValidateProjection();
      if(profile.BackupFolder is not null)
         backup=new(journal,profile.Network,root,profile.BackupFolder,profile.BackupIntervalHours);
      runtime=new LocalPeerRuntime(profile.Port,journal,tls,profile.Registered,bindAddress:profile.BindAddress,
        stagePolicy:update=>{StagePolicy(root,profile.Network,update.Manifest);role.End();});
-     return new(journal,runtime,data,author,signing,tls,backup);
+     return new(journal,runtime,data,author,signing,tls,backup,freshness);
     }catch{
      try{try{backup?.DisposeAsync().AsTask().GetAwaiter().GetResult();}
       finally{runtime?.DisposeAsync().AsTask().GetAwaiter().GetResult();}}

@@ -9,28 +9,31 @@ namespace Neos.PeerJournal;
 public sealed class AuthorizedPeerData : IData {
     private readonly PeerModuleData data;
     private readonly Journal journal;
+    private readonly Action? demandFreshness;
     public PeerRoleSession Session {get;}
     internal static readonly HashSet<string> Restricted=new(StringComparer.Ordinal) {
         "areas","wards","staff","types","roles","makers","device_categories","devices","templates"
     };
 
-    public AuthorizedPeerData(Journal journal,ECDsa device,PeerRoleSession session){
+    public AuthorizedPeerData(Journal journal,ECDsa device,PeerRoleSession session,Action? demandFreshness=null){
         session.DemandActive();
         if(journal.Network!=session.Network||Protocol.Identity(device)!=session.Device)throw PeerRoleSession.Denied();
-        this.journal=journal;
+        this.journal=journal;this.demandFreshness=demandFreshness;
         journal.DemandRole(session);
         Session=session;
-        data=new(journal,device,session.Sid,session.DemandActive,
+        data=new(journal,device,session.Sid,DemandLive,
             journal.SecurityTag is null?null:session.AuthorizeEvent);
     }
-    public bool MayRead(string table)=>Session.Has(table,PeerPermission.Read);
+    private void DemandLive(){Session.DemandActive();demandFreshness?.Invoke();}
+    private bool IsFresh(){try{DemandLive();return true;}catch(UnauthorizedAccessException){return false;}}
+    public bool MayRead(string table)=>IsFresh()&&Session.Has(table,PeerPermission.Read);
     public bool MayCreate(string table)=>MayMutate(table,PeerPermission.Create);
     public bool MayUpdate(string table)=>MayMutate(table,PeerPermission.Update);
-    private bool MayMutate(string table,PeerPermission action)=>!Restricted.Contains(table)&&Session.Has(table,PeerPermission.Read|action);
+    private bool MayMutate(string table,PeerPermission action)=>IsFresh()&&!Restricted.Contains(table)&&Session.Has(table,PeerPermission.Read|action);
     public void ValidateProjection(){Session.DemandActive();data.ValidateProjection();Session.DemandActive();}
-    public void SecurityStatus(){Session.DemandActive();journal.CheckSecurityStatus();Session.DemandActive();}
-    public long Revision(){Session.DemandActive();return data.Revision();}
-    private T WhileActive<T>(Func<T> query){var result=query();Session.DemandActive();return result;}
+    public void SecurityStatus(){DemandLive();journal.CheckSecurityStatus();DemandLive();}
+    public long Revision(){DemandLive();return data.Revision();}
+    private T WhileActive<T>(Func<T> query){DemandLive();var result=query();DemandLive();return result;}
     public DataTable Read(string table,DateOnly? from=null,DateOnly? to=null){
         Session.Demand(table,PeerPermission.Read);
         return WhileActive(()=>data.Read(table,from,to));

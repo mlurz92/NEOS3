@@ -102,7 +102,7 @@
       "id": "P18",
       "expected": "Rechteentzug und Offline-Frist",
       "status": "component_only",
-      "note": "Signierter Widerruf, Nachtragsquarantäne und laufender Altstand lokal geprüft. Keine produktive 72-Stunden-Frist oder unabhängige Zeit-/Backup-Verankerung."
+      "note": "Widerruf, Nachtragsquarantäne und 72-Stunden-Regel mit echtem mTLS-Testabgleich und simulierter Zeit. Kein unabhängiger Klinik-Zeitbezug oder produktiver Offlinebetrieb nachgewiesen."
     },
     {
       "id": "P19",
@@ -128,7 +128,8 @@
     {
       "id": "P23",
       "expected": "Abweichende Zeit und Sommerzeit",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Monotone Abweichung und lokale Rückstellung im Test gesperrt. Kein Klinikzeitgeber, Windows-Zeitzonenwechsel oder vollständiger Geräte-Rollback nachgewiesen."
     },
     {
       "id": "P24",

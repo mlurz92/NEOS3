@@ -102,6 +102,7 @@ try {
    Check(!File.Exists(Path.Combine(outside,"journal.sqlite")),"Pfadprüfung erfolgt vor dem Schreiben");
   }
   CheckRecovery();
+  CheckOfflineWindow();
   if(OperatingSystem.IsWindows())CheckWindows();
 }finally{CryptographicOperations.ZeroMemory(key);Directory.Delete(root,true);}
 
@@ -216,6 +217,35 @@ static Guid RecordOf(SignedChange change){
     throw new InvalidOperationException("Aufgabenänderung fehlt.");
 }
 
+void CheckOfflineWindow(){
+    var clock=new FixtureClock(new DateTimeOffset(2030,1,1,8,0,0,TimeSpan.Zero));
+    PeerFreshnessReceipt? persisted=null;
+    var policy=new string('A',64);var device=Protocol.Identity(identity);
+    PeerOfflineGuard Make(string tag,FixtureClock time,PeerFreshnessReceipt? previous)
+      =>new(network,device,tag,time,previous,x=>persisted=x);
+    var gate=Make(policy,clock,null);
+    Expect<UnauthorizedAccessException>(gate.Demand,"Erststart ohne bestätigten Peer-Abgleich erlaubt keinen Fachzugriff");
+    LocalPeerRuntime.Round Round(LocalPeerRuntime.Contact contact,DateTimeOffset? at=null,int quarantine=0)=>
+      new(at??clock.GetUtcNow(),new(0,quarantine),[new(new string('F',64),contact,4)]);
+    gate.Observe(Round(LocalPeerRuntime.Contact.Rejected));
+    gate.Observe(Round(LocalPeerRuntime.Contact.HorizonReached,quarantine:1));
+    Expect<UnauthorizedAccessException>(gate.Demand,"Abgewiesener oder quarantänisierter Peer bestätigt keine Frische");
+    var receipt=Round(LocalPeerRuntime.Contact.HorizonReached);
+    gate.Observe(receipt);gate.Demand();
+    Check(persisted is not null,"Nur ein überprüfter und konsistenter Peer-Abgleich startet die Frist");
+    clock.Advance(TimeSpan.FromHours(71));
+    gate.Observe(receipt);gate.Checkpoint();gate.Demand();
+    gate=Make(policy,clock,persisted);
+    gate.Demand();
+    clock.Advance(TimeSpan.FromHours(1));
+    Expect<UnauthorizedAccessException>(gate.Demand,"Neustart und wiederholtes Lesen alter Bestätigung verlängern 72 Stunden nicht");
+    gate.Observe(Round(LocalPeerRuntime.Contact.HorizonReached));gate.Demand();
+    Check(persisted!.VerifiedUtc==clock.GetUtcNow(),"Ein neuer verifizierter Peer-Abgleich erneuert die 72-Stunden-Frist");
+    Expect<UnauthorizedAccessException>(Make(new string('B',64),clock,persisted).Demand,"Andere Richtlinie übernimmt keine alte Peer-Bestätigung");
+    clock.MoveWall(TimeSpan.FromHours(-2));
+    Expect<UnauthorizedAccessException>(gate.Demand,"Laufende Sitzung sperrt rückwärts gestellte Uhr");
+    Expect<UnauthorizedAccessException>(Make(policy,clock,persisted).Demand,"Geschützter Hochwasserstand sperrt Uhr-Rücksprung nach Start");
+}
 [SupportedOSPlatform("windows")]
 void CheckWindows(){
     if(!OperatingSystem.IsWindows())throw new PlatformNotSupportedException();
@@ -249,4 +279,14 @@ static void Check(bool good,string label){if(!good)throw new InvalidOperationExc
 static void Expect<T>(Action action,string label) where T:Exception{
     try{action();}catch(T){Console.WriteLine("OK "+label);return;}
     throw new InvalidOperationException(label);
+}
+
+sealed class FixtureClock(DateTimeOffset utc):TimeProvider{
+    private DateTimeOffset time=utc;
+    private long ticks;
+    public override DateTimeOffset GetUtcNow()=>time;
+    public override long GetTimestamp()=>ticks;
+    public override long TimestampFrequency=>TimeSpan.TicksPerSecond;
+    public void Advance(TimeSpan span){time+=span;ticks+=span.Ticks;}
+    public void MoveWall(TimeSpan span)=>time+=span;
 }

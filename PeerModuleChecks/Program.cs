@@ -223,6 +223,7 @@ static void VerifyPeerAuthority(ECDsa a,ECDsa b,Guid network,DeviceGrant[] grant
         Check(body.UserProof is not null,"Gerätesignierter Vorgang enthält die individuelle Rollenfreigabe");
         firstRecord=body.Edits.Single(e=>Title(e).Contains("DEMO Nachweis 1")&&System.Text.Json.JsonDocument.Parse(e.Value!).RootElement.GetProperty("Table").GetString()=="tasks").RecordId;
         ProbeSecurityLink(source,receiver,true).GetAwaiter().GetResult();
+        VerifyFreshRound(source,receiver,network,role.Device,current.Tag).GetAwaiter().GetResult();
         Check(receiver.Inspect(firstRecord).Heads.Length==1,"Gegenstelle verifiziert den Benutzer vor dem Anwenden");
         Throws<UnauthorizedAccessException>(()=>receiver.Receive(Protocol.Sign(network,a,body.Edits)),
             "Bekanntes Gerät allein kann keine Fachänderung einliefern");
@@ -333,4 +334,23 @@ static async Task VerifyRuntimePolicyDelivery(Journal source,Journal stale,long 
     await bRun.Completion.WaitAsync(TimeSpan.FromSeconds(10));
     Check(bRun.RequiresRestart&&newest.Epoch==epoch&&!newest.Conflict,
         "Der Peer-Laufzeitpfad stellt den Neustart bereit und beendet Sitzungen mit altem Stand");
+}
+
+static async Task VerifyFreshRound(Journal source,Journal dest,Guid network,string device,string tag){
+    var aSocket=new TcpListener(IPAddress.Loopback,0);var bSocket=new TcpListener(IPAddress.Loopback,0);
+    int ap,bp;
+    try{
+       aSocket.Start();bSocket.Start();
+       ap=((IPEndPoint)aSocket.LocalEndpoint).Port;bp=((IPEndPoint)bSocket.LocalEndpoint).Port;
+    }finally{aSocket.Stop();bSocket.Stop();}
+    using var a=TestLeaf("DEMO Fresh Source");using var b=TestLeaf("DEMO Fresh Receiver");
+    await using var aRun=new LocalPeerRuntime(ap,source,a,[new(LoopbackLink.Pin(b),bp)]);
+    await using var bRun=new LocalPeerRuntime(bp,dest,b,[new(LoopbackLink.Pin(a),ap)]);
+    PeerFreshnessReceipt? saved=null;
+    var guard=new PeerOfflineGuard(network,device,tag,TimeProvider.System,null,r=>saved=r);
+    var round=await bRun.FirstRound.WaitAsync(TimeSpan.FromSeconds(15));
+    guard.Observe(round);
+    guard.Demand();
+    Check(round.AllConfiguredHorizonsReached&&saved?.VerifiedUtc==round.CompletedAt&&saved.PolicyTag==tag,
+        "Erstfreigabe verankert den aktuellen Regelstand nach einem echten mTLS-Testabgleich");
 }
