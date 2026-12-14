@@ -25,9 +25,13 @@ internal sealed class PeerTrialWindow : Window {
  readonly Button reload=new(){Content="Aktuellen Stand übernehmen",Margin=new(0,0,8,0)};
  readonly Button save=new(){Content="Aufgabe lokal speichern",Margin=new(0,0,8,0)};
  readonly Button peer=new(){Content="Test-Gegenstelle öffnen",Margin=new(0,0,8,0)};
+ readonly ComboBox variants=new(){MinWidth=200,Margin=new(0,8,8,4)};
+ readonly Button resolve=new(){Content="Ausgewählte Variante bestätigen",Margin=new(0,8,0,4)};
+ readonly WrapPanel conflictBar=new(){Visibility=Visibility.Collapsed};
  readonly TaskCompletionSource closed=new(TaskCreationOptions.RunContinuationsAsynchronously);
  bool acknowledged, wasReachable, busy, closing, readyToClose;
  string[]? editHeads;
+ string[] conflictHeads=[];
  Task background=Task.CompletedTask;
  Exception? shutdownError;
 
@@ -44,6 +48,8 @@ internal sealed class PeerTrialWindow : Window {
   body.Children.Add(connection);
   body.Children.Add(new TextBlock{Text="Aufgabenstand und Varianten",FontWeight=FontWeights.SemiBold,Margin=new(0,15,0,4)});
   body.Children.Add(detail);
+  AutomationProperties.SetName(variants,"Konkurrierende Aufgabenvarianten");
+  conflictBar.Children.Add(variants);conflictBar.Children.Add(resolve);body.Children.Add(conflictBar);
   body.Children.Add(new TextBlock{Text="Lokaler Entwurf",FontWeight=FontWeights.SemiBold,Margin=new(0,12,0,0)});
   AutomationProperties.SetName(draft,"Lokaler Entwurf der fiktiven Aufgabe");
   body.Children.Add(draft);
@@ -55,6 +61,8 @@ internal sealed class PeerTrialWindow : Window {
   reload.Click+=(_,_)=>Track(LoadDraft);
   save.Click+=(_,_)=>Track(SaveDraft);
   peer.Click+=(_,_)=>Track(TogglePeer);
+  resolve.Click+=(_,_)=>Track(Resolve);
+  variants.SelectionChanged+=(_,_)=>RefreshControls();
   Loaded+=(_,_)=>{Track(LoadDraft);timer.Start();};
   timer.Tick+=(_,_)=>{
    RefreshControls();
@@ -83,6 +91,13 @@ internal sealed class PeerTrialWindow : Window {
   detail.Text=snapshot.IsConflict
    ? "Konkurrierende Varianten: "+string.Join(" | ",snapshot.Heads.Select(h=>h.Value??"Gelöscht"))
    : snapshot.Heads.SingleOrDefault()?.Value??"Keine aktive Demoaufgabe.";
+  var current=snapshot.IsConflict?snapshot.Heads.Select(h=>h.Operation).ToArray():[];
+  if(!conflictHeads.SequenceEqual(current)){
+   conflictHeads=current;
+   variants.ItemsSource=snapshot.IsConflict?snapshot.Heads.Select(h=>new Variant(h.Operation,h.Value)).ToArray():null;
+   variants.SelectedIndex=-1;
+  }
+  conflictBar.Visibility=snapshot.IsConflict?Visibility.Visible:Visibility.Collapsed;
  }
  async Task LoadDraft(){
   var snapshot=await Task.Run(demo.LocalState);
@@ -98,13 +113,25 @@ internal sealed class PeerTrialWindow : Window {
   outcome.Text="Lokal gespeichert. Kein Nachweis einer vollständigen Replikation.";
   await LoadDraft();
  }
+ async Task Resolve(){
+  if(!CanEditSession()||variants.SelectedItem is not Variant picked||conflictHeads.Length is <2 or >Protocol.MaxParents)return;
+  var parents=conflictHeads;
+  await Task.Run(()=>demo.ResolveLocal(parents,picked.Value));
+  editHeads=null;
+  outcome.Text="Konfliktentscheidung lokal gespeichert. Zum Weiterbearbeiten den neuen Stand übernehmen.";
+  await RefreshDisplay();
+ }
+ sealed record Variant(string Operation,string? Value){
+  public override string ToString()=>(Value??"Gelöscht")+" · "+Operation[..8];
+ }
  async Task TogglePeer(){
   if(demo.CounterpartOpen)await demo.StopPeer();
   else await Task.Run(demo.StartPeer);
   peer.Content=demo.CounterpartOpen?"Test-Gegenstelle schließen":"Test-Gegenstelle öffnen";
  }
  bool Reachable()=>demo.Local.LastCompletedRound?.AllConfiguredHorizonsReached==true;
- bool CanWrite()=>!closing&&demo.Local.LastCompletedRound is not null&&(Reachable()||acknowledged)&&editHeads is not null;
+ bool CanEditSession()=>!closing&&demo.Local.LastCompletedRound is not null&&(Reachable()||acknowledged);
+ bool CanWrite()=>CanEditSession()&&editHeads is not null;
  void RefreshControls(){
   bool online=Reachable();
   if(wasReachable&&!online)acknowledged=false;
@@ -118,6 +145,7 @@ internal sealed class PeerTrialWindow : Window {
   save.IsEnabled=!busy&&CanWrite();
   reload.IsEnabled=!busy&&!closing;
   peer.IsEnabled=!busy&&!closing;
+  resolve.IsEnabled=!busy&&CanEditSession()&&conflictHeads.Length is >=2 and <=Protocol.MaxParents&&variants.SelectedItem is Variant;
  }
  void OnClosing(object? sender,CancelEventArgs e){
   if(readyToClose)return;
@@ -175,11 +203,28 @@ internal sealed class PeerTrialWindow : Window {
   await Until(()=>!busy&&outcome.Text.StartsWith("Der Aufgabenstand hat sich geändert.",StringComparison.Ordinal));
   if(draft.Text!="DEMO ältere Eingabe"||demo.LocalState().Heads.Single().Value!="DEMO neuer Remote-Stand")
    throw new InvalidOperationException("Älterer Entwurf überschreibt Remote-Stand.");
+  await demo.StopPeer();
+  await Until(()=>!Reachable()&&!busy);
+  offline.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  reload.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  await Until(()=>save.IsEnabled&&draft.Text=="DEMO neuer Remote-Stand");
+  draft.Text="DEMO lokale Variante";
+  save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  await Until(()=>!busy&&demo.LocalState().Heads.Single().Value=="DEMO lokale Variante");
+  await Task.Run(()=>demo.WritePeer("DEMO andere Variante"));
+  peer.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  await Until(()=>!busy&&Reachable()&&conflictHeads.Length==2);
+  variants.SelectedItem=((Variant[])variants.ItemsSource).Single(v=>v.Value=="DEMO andere Variante");
+  if(!resolve.IsEnabled)throw new InvalidOperationException("Konfliktentscheidung nicht verfügbar.");
+  resolve.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  await Until(()=>!busy&&demo.PeerState().Heads is [{Value:"DEMO andere Variante"}]&&demo.PeerState().Heads.Length==1);
   Close();await closed.Task.WaitAsync(TimeSpan.FromSeconds(12));
   if(shutdownError is not null)throw new InvalidOperationException("Schließen nicht vollständig.",shutdownError);
   await demo.AssertStopped();
   return ["OK Peer-WPF: Offline-Bearbeitung erst nach Kenntnisnahme","OK Peer-WPF: lokale Speicherung und automatischer Nachlauf",
-          "OK Peer-WPF: Remote-Update erhält Editor und verhindert Überschreiben","OK Peer-WPF: alle Aufgaben und Ports geschlossen"];
+          "OK Peer-WPF: Remote-Update erhält Editor und verhindert Überschreiben",
+          "OK Peer-WPF: ausgewählte Konfliktvariante als neue Operation repliziert",
+          "OK Peer-WPF: alle Aufgaben und Ports geschlossen"];
  }
  static async Task Until(Func<bool> ready){
   using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(18));
@@ -232,6 +277,7 @@ internal sealed class PeerTrial : IDisposable {
  public RecordState LocalState()=>aDb.Inspect(record);
  public RecordState PeerState()=>bDb.Inspect(record);
  public void WriteLocal(string[] parents,string text)=>aDb.Publish(a,new RecordEdit(record,parents,text));
+ public void ResolveLocal(string[] parents,string? value)=>aDb.Publish(a,new RecordEdit(record,parents,value,true));
  public void WritePeer(string text)=>bDb.Publish(b,new RecordEdit(record,PeerState().Heads.Select(x=>x.Operation).ToArray(),text));
  public Task Close(){lock(ending)return stop??=CloseCore();}
  async Task CloseCore(){

@@ -21,6 +21,6 @@ try {
   }
   $normal = Invoke-Smoke '--smoke-test' 'neos-ui-smoke.txt' 'OK WPF:*' 11
   if (!($normal | Where-Object { $_ -like 'OK Seitenleiste:*' })) { throw 'Kontrastprüfung der Seitenleiste fehlt.' }
-  Invoke-Smoke '--peer-window-smoke' 'neos-peer-ui-smoke.txt' 'OK Peer-WPF:*' 4
+  Invoke-Smoke '--peer-window-smoke' 'neos-peer-ui-smoke.txt' 'OK Peer-WPF:*' 5
 }
 finally { Pop-Location }

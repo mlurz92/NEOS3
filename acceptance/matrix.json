@@ -46,7 +46,7 @@
       "id": "P08",
       "expected": "Gleichzeitige Konfliktauflösung",
       "status": "component_only",
-      "note": "Journal hält konkurrierende Konfliktauflösungen; kein WPF-Workflow."
+      "note": "Synthetische WPF-Aufgabe: eine ausgewählte Konfliktentscheidung repliziert. Gleichzeitige Auflösungen nur isoliert im Journal getestet; reale Modul-/Rollenabnahme fehlt."
     },
     {
       "id": "P09",
