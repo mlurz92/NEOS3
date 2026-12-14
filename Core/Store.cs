@@ -87,15 +87,43 @@ public sealed class Store: IData {
  static string Day(DateOnly d)=>d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
  public void Save(string table,long? id,long expected,IReadOnlyDictionary<string,string?> fields)=>Save(table,id,expected,fields,null);
  public void Save(string table,long? id,long expected,IReadOnlyDictionary<string,string?> fields,Mutation? mutation) {
-   var s=Model.Get(table);var v=s.Fields.ToDictionary(x=>x.Key,x=>Validate(x,fields.GetValueOrDefault(x.Key)));
+   using var c=Open();using var tx=c.BeginTransaction();
+   if(Previous(c,tx,mutation) is not null)return;
+   Change(c,tx,Model.Get(table),id,expected,fields);
+   Done(c,tx,mutation,1);tx.Commit();
+ }
+ public int SaveBatch(string table,IReadOnlyList<BatchRow> rows)=>SaveBatch(table,rows,null);
+ public int SaveBatch(string table,IReadOnlyList<BatchRow> rows,Mutation? mutation) {
+   var sheet=Model.Get(table);
+   if(rows.Count is <1 or >TableBatch.Limit||rows.Select(r=>r.Id).Distinct().Count()!=rows.Count)
+    throw new ArgumentException("Ungültige Blockgröße oder doppelte Zeile.");
+   var allowed=sheet.Fields.Where(TableBatch.PasterField).Select(f=>f.Key).ToHashSet(StringComparer.Ordinal);
+   using var c=Open();using var tx=c.BeginTransaction();
+   if(Previous(c,tx,mutation) is int prior)return prior;
+   foreach(var row in rows) {
+    if(row.Id<=0||row.Revision<=0||row.Values is null||row.Values.Count==0||row.Values.Keys.Any(k=>!allowed.Contains(k)))
+     throw new ArgumentException("Ungültige oder nicht zugelassene Blockänderung.");
+    string priorRow=Snapshot(c,tx,sheet,row.Id)??throw new Conflict();
+    using var state=JsonDocument.Parse(priorRow);
+    var root=state.RootElement;if(root.GetProperty("rev").GetInt64()!=row.Revision)throw new Conflict();
+    var next=sheet.Fields.ToDictionary(f=>f.Key,f=>root.GetProperty(f.Key).ValueKind==JsonValueKind.Null?null:root.GetProperty(f.Key).ToString());
+    foreach(var item in row.Values)next[item.Key]=item.Value;
+    Change(c,tx,sheet,row.Id,row.Revision,next);
+   }
+   Done(c,tx,mutation,rows.Count);tx.Commit();return rows.Count;
+ }
+ static Dictionary<string,object?> ValidateRow(Sheet s,IReadOnlyDictionary<string,string?> fields) {
+   var table=s.Table;var v=s.Fields.ToDictionary(x=>x.Key,x=>Validate(x,fields.GetValueOrDefault(x.Key)));
    if(table=="queries"&&v["age_min"] is long lo&&v["age_max"] is long hi&&lo>hi)
     throw new ArgumentException("Das Mindestalter liegt über dem Höchstalter.");
    if(table=="week_rows"&&DateOnly.ParseExact((string)v["monday"]!,"yyyy-MM-dd").DayOfWeek!=DayOfWeek.Monday)
      throw new ArgumentException("Eine Kalenderwoche muss an einem Montag beginnen.");
    if(table=="appointments"&&TimeOnly.ParseExact((string)v["start"]!,"HH:mm").ToTimeSpan().TotalMinutes+(long)v["minutes"]!>1440)
      throw new ArgumentException("Der Termin endet nach Mitternacht.");
-   using var c=Open();using var tx=c.BeginTransaction();
-   if(Previous(c,tx,mutation) is not null)return;
+   return v;
+ }
+ void Change(SqliteConnection c,SqliteTransaction tx,Sheet s,long? id,long expected,IReadOnlyDictionary<string,string?> fields) {
+   var table=s.Table;var v=ValidateRow(s,fields);
    string? before=null;
    if(id is not null) {
      before=Snapshot(c,tx,s,id.Value);
@@ -122,7 +150,7 @@ public sealed class Store: IData {
      using var m=Cmd(c,$"UPDATE {s.Table} SET {string.Join(',',v.Keys.Select(k=>k+"=$"+k))},rev=rev+1 WHERE id=$id AND rev=$rev",tx,p.ToArray());
      if(m.ExecuteNonQuery()!=1)throw new Conflict();
    }
-   Log(c,tx,before is null?"Angelegt":"Bearbeitet",table,id.Value,before,Snapshot(c,tx,s,id.Value));Done(c,tx,mutation,1);tx.Commit();
+   Log(c,tx,before is null?"Angelegt":"Bearbeitet",table,id.Value,before,Snapshot(c,tx,s,id.Value));
  }
  static object? Validate(Field f,string? input) {
    string value=input?.Trim()??"";

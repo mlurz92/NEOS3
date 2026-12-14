@@ -114,4 +114,42 @@ try{
  var raw=demoExport.Copy();raw.Columns.Add("Indikation");Reject<InvalidDataException>(()=>TabularExports.Write(Stream.Null,raw,ExportFormat.Pdf),"Export verweigert Tabellen mit nicht autorisierten Zusatzspalten");
  var used=Path.Combine(folder,"protected.csv");File.WriteAllText(used,"Original");
  Reject<IOException>(()=>TabularExports.WriteNew(used,demoExport,ExportFormat.Csv),"Export überschreibt keine vorhandene Datei");
+ var tab=Model.Get("appointments");
+ var planned=a.Read("appointments").Rows.Cast<DataRow>().Take(2).ToArray();
+ char qt=(char)34;var clip=TableBatch.Parse($"{qt}Notiz a\tb{qt}\t5\r\n{qt}Zeile 1\nZeile 2{qt}\t8\r\n");
+ Must(clip.Count==2&&clip[0][0]=="Notiz a\tb"&&clip[1][0].Contains('\n'),"TSV-Import erhält zitierte Tabs und Zeilenumbrüche");
+ Reject<ArgumentException>(()=>TableBatch.Parse("A\tB\nC"),"Nicht rechteckiger Einfügeblock abgewiesen");
+ var paste=TableBatch.Plan(tab,planned,[tab.Fields.Single(f=>f.Key=="notes")],"DEMO Block A\nDEMO Block B");
+ Must(a.SaveBatch("appointments",paste.Apply)==2,"Mehrzellen-Block transaktional gespeichert");
+ Must(a.SaveBatch("appointments",paste.Undo)==2,"Bestätigter Block revisionsgebunden rückgängig");
+ Must(EqualNotes(planned,a.Read("appointments")),"Rücknahme stellt frühere bestätigte Werte wieder her");
+ bool EqualNotes(DataRow[] memory,DataTable current)=>memory.All(r=>Equals(r["notes"],current.Rows.Cast<DataRow>().Single(x=>Equals(r["id"],x["id"]))["notes"]));
+ var beforeBatch=a.Read("appointments").Rows.Cast<DataRow>().Take(2).ToArray();
+ var pendingBatch=TableBatch.Plan(tab,beforeBatch,[tab.Fields.Single(f=>f.Key=="notes")],"DEMO X\nDEMO Y");
+ var invalidBatch=new[]{pendingBatch.Apply[0],pendingBatch.Apply[1] with {Revision=pendingBatch.Apply[1].Revision-1}};
+ Reject<Conflict>(()=>a.SaveBatch("appointments",invalidBatch),"Veraltete Zeile weist gesamten Block ab");
+ Must(EqualNotes(beforeBatch,a.Read("appointments")),"Konflikt lässt auch vorhergehende Zeile unverändert");
+ Reject<ArgumentException>(()=>TableBatch.Plan(tab,beforeBatch,[tab.Fields.Single(f=>f.Key=="case_id")],"23"),"Block kann keinen Patientenfall umhängen");
+ MemoryStream Package(string file=""){
+  var stream=new MemoryStream();
+  using(var zip=new System.IO.Compression.ZipArchive(stream,System.IO.Compression.ZipArchiveMode.Create,leaveOpen:true)){
+   foreach(string item in new[]{"NEOS.exe","NEOS.runtimeconfig.json",file}.Where(x=>x!="")){
+    using var w=new StreamWriter(zip.CreateEntry(item).Open());w.Write("DEMO "+item);
+   }
+  }
+  stream.Position=0;return stream;
+ }
+ string Digest(MemoryStream stream)=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream.ToArray()));
+ var appRoot=Path.Combine(folder,"Programs","NEOS3");var appState=Path.Combine(folder,"NEOS3","State");Directory.CreateDirectory(appState);
+ File.WriteAllText(Path.Combine(appState,"sentinel.txt"),"Testdaten bleiben");
+ using var pack=Package();string oldApp=UserInstall.Apply(appRoot,"0.3.0",pack,Digest(pack));
+ string newApp=UserInstall.Apply(appRoot,"0.4.0",pack,Digest(pack));
+ Must(File.Exists(oldApp)&&File.Exists(newApp)&&File.ReadAllText(Path.Combine(appRoot,"current.txt")).Trim()=="0.4.0","Installierter Vorgänger bleibt erhalten und neue Version wird aktiviert");
+ Must(File.ReadAllText(Path.Combine(appState,"sentinel.txt"))=="Testdaten bleiben","Update berührt das getrennte Testdatenverzeichnis nicht");
+ Must(UserInstall.IsInstalled(Path.GetDirectoryName(newApp)!,appRoot),"Installierte App erkennt getrennten Installationspfad");
+ Reject<InvalidOperationException>(()=>UserInstall.Apply(appRoot,"0.3.0",pack,Digest(pack)),"Unbeabsichtigtes Downgrade verhindert");
+ using var malformed=Package("../leak.txt");
+ Reject<InvalidDataException>(()=>UserInstall.Apply(appRoot,"0.5.0",malformed,Digest(malformed)),"Ungültiger ZIP-Pfad abgewiesen");
+ Must(File.ReadAllText(Path.Combine(appRoot,"current.txt")).Trim()=="0.4.0","Fehlerhafte Installation lässt bisherige Version aktiv");
+ Reject<InvalidDataException>(()=>UserInstall.Apply(appRoot,"0.5.0",pack,new string('0',64)),"Manipuliertes Setup-Paket abgewiesen");
 }finally{Directory.Delete(folder,true);}

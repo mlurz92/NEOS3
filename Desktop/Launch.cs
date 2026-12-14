@@ -16,25 +16,43 @@ using Neos;
 
 namespace Neos.Desktop;
 internal static class Launch {
- [STAThread] static void Main(){
+ [STAThread] static int Main(string[] args){
   var app=new Application();
+  if(args is ["--smoke-test",var result]&&Path.GetFileName(result)=="neos-ui-smoke.txt"){
+   string temp=Path.Combine(Path.GetTempPath(),"neos3-ui-"+Guid.NewGuid().ToString("N"));
+   Directory.CreateDirectory(temp);
+   try{
+    var synthetic=new Store(Path.Combine(temp,"neos-demo.sqlite"),"DEMO-UI");
+    synthetic.Initialize();synthetic.Seed();
+    var w=new MainWindow(synthetic){ShowInTaskbar=false,Left=-1600};
+    w.ContentRendered+=(_,_)=>{
+     try{File.WriteAllLines(result,w.SmokeScreens());app.Shutdown(0);}
+     catch(Exception error){File.WriteAllText(result,"FAILED: "+error);app.Shutdown(2);}
+    };
+    return app.Run(w);
+   }catch(Exception e){File.WriteAllText(result,"FAILED: "+e);return 3;}
+   finally{try{Directory.Delete(temp,true);}catch(IOException){}}
+  }
+  if(args.Length>0)return 4;
   try{
-   var folder=Path.Combine(AppContext.BaseDirectory,"Testdaten");
-   var config=Path.Combine(AppContext.BaseDirectory,"clinic-demo.json");
+   string home=UserInstall.IsInstalled(AppContext.BaseDirectory,UserInstall.WindowsInstallRoot())
+       ?UserInstall.WindowsStateRoot():AppContext.BaseDirectory;
+   var folder=Path.Combine(home,"Testdaten");
+   var config=Path.Combine(home,"clinic-demo.json");
    if(File.Exists(config)){
     using var remote=LanStore.Windows(JsonSerializer.Deserialize<LanConfig>(File.ReadAllText(config),new JsonSerializerOptions{PropertyNameCaseInsensitive=true})??throw new IOException("Klinik-Testkonfiguration ungültig."));
-    app.Run(new MainWindow(remote));
+    return app.Run(new MainWindow(remote));
    }else{
     var store=new Store(Path.Combine(folder,"neos-demo.sqlite"),"DEMO:"+Environment.UserName);
-    store.Initialize();store.Seed();app.Run(new MainWindow(store));
+    store.Initialize();store.Seed();return app.Run(new MainWindow(store));
    }
-  }catch(Exception e){MessageBox.Show("NEOS konnte nicht starten. Entpacken Sie das ZIP in einen beschreibbaren Ordner.\n\n"+e.Message,"NEOS · Startfehler",MessageBoxButton.OK,MessageBoxImage.Error);}
+  }catch(Exception e){MessageBox.Show("NEOS konnte nicht starten. Entpacken Sie das ZIP in einen beschreibbaren Ordner.\n\n"+e.Message,"NEOS · Startfehler",MessageBoxButton.OK,MessageBoxImage.Error);return 1;}
  }
 }
 internal sealed class MainWindow:Window {
  readonly IData store; readonly LanStore? lan; readonly RemoteView? cache; int loadSerial; bool loadingRemote; bool lastLoadOkay; readonly Grid work=new(); readonly StackPanel menu=new(); readonly TextBlock feedback=new();
- readonly List<Button> nav=new(); readonly Dictionary<string,Choice[]> labelCache=new(); readonly Dictionary<string,Dictionary<string,string?>> drafts=new(); int busyEdits; DateOnly day=DateOnly.FromDateTime(DateTime.Today); string section="Übersicht";
- string period="Tag", q="", state=""; long group,ward,staff,type; bool reloading, advanced;
+ readonly Guid dragSession=Guid.NewGuid(); readonly List<Button> nav=new(); readonly Dictionary<string,Choice[]> labelCache=new(); readonly Dictionary<string,Dictionary<string,string?>> drafts=new(); readonly Dictionary<string,BatchRow[]> undo=new(); int busyEdits; DateOnly day=DateOnly.FromDateTime(DateTime.Today); string section="Übersicht";
+ string period="Tag", q="", state=""; long group,ward,staff,type; bool reloading, advanced; Exception? lastPaintError;
  static readonly string[] Modules=["Übersicht","Tagesplanung","Monatsplanung","Interventionen","Patienten","Aufklärungen","Wochenplan","Dienstplanung","Aufgaben","Auswertungen","Einstellungen"];
  static readonly string[] Symbols=["▦","▤","▥","✚","◉","✓","▧","◷","☷","▥","⚙"];
  static readonly Brush Ink=Color("#12314E"), Muted=Color("#42627B"), Deep=Color("#09253E"), Sea=Color("#115988"), Milk=Color("#EFF6FC"), Line=Color("#D4E5F4"), Paper=Brushes.White;
@@ -53,6 +71,7 @@ internal sealed class MainWindow:Window {
  static string Iso(DateOnly d)=>d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
  public MainWindow(IData data){
   lan=data as LanStore;if(lan is not null)cache=new(lan);store=cache is not null?cache:data;Title="NEOS · Neuroradiologisches Organisations- und Ressourcen-System · TEST";Width=1390;Height=865;MinWidth=640;MinHeight=490;FontFamily=new FontFamily("Segoe UI");FontSize=14;Background=Milk;Foreground=Ink;WindowStartupLocation=WindowStartupLocation.CenterScreen;
+  Icon=BitmapFrame.Create(new Uri("pack://application:,,,/NeosIcon.ico"));
   UseLayoutRounding=true;SnapsToDevicePixels=true;
   var root=new Grid();root.RowDefinitions.Add(new(){Height=new GridLength(89)});root.RowDefinitions.Add(new());root.ColumnDefinitions.Add(new(){Width=new GridLength(186)});root.ColumnDefinitions.Add(new());
   var header=new Grid{Background=new LinearGradientBrush(System.Windows.Media.Color.FromRgb(241,249,255),System.Windows.Media.Color.FromRgb(12,70,113),0)};
@@ -106,6 +125,14 @@ internal sealed class MainWindow:Window {
     finally{checking=false;}
    };
    polling.Start();Closed+=(_,_)=>polling.Stop();
+  }
+ }
+ internal IEnumerable<string> SmokeScreens(){
+  foreach(string target in Modules){
+   section=target;Paint();UpdateLayout();
+   if(lastPaintError is not null)throw new InvalidOperationException(target,lastPaintError);
+   if(work.Children.Count<3)throw new InvalidOperationException(target+" ohne Ansicht.");
+   yield return "OK WPF: "+target;
   }
  }
  static Image? Artwork(string file,double w,double h) {
@@ -171,7 +198,7 @@ internal sealed class MainWindow:Window {
   return (keys.ToArray(),section=="Übersicht"?day:null,section=="Auswertungen");
  }
  void Paint(){
-  if(reloading)return;reloading=true;
+  if(reloading)return;reloading=true;lastPaintError=null;
   try{
    foreach(var (b,i) in nav.Select((b,i)=>(b,i))){bool active=Modules[i]==section;b.Background=active?Sea:Deep;b.FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;}
    labelCache.Clear();work.Children.Clear();var top=new StackPanel{Margin=new(0,0,0,11)};
@@ -234,7 +261,7 @@ internal sealed class MainWindow:Window {
    feedback.Margin=new(0,8,0,0);feedback.Foreground=Muted;feedback.FontSize=12;
    feedback.Text=lan is not null?"Kliniknetz-Test  ·  Fiktive Daten  ·  F5 aktualisiert":"Lokaler Testbetrieb   ·   F5 aktualisiert   ·   Keine Verbindung zu Servern";
    At(work,feedback,3);
-  }catch(Exception e){At(work,Text(e.Message,15,Ink),2);}
+  }catch(Exception e){lastPaintError=e;At(work,Text(e.Message,15,Ink),2);}
   finally{reloading=false;}
  }
  void Run(Action a){
@@ -254,7 +281,9 @@ internal sealed class MainWindow:Window {
    var table=data.Clone();foreach(DataRow r in data.Rows)if(Equals(r["area_id"],a["id"]))table.ImportRow(r);
    var p=new DockPanel();var h=Text(a["name"].ToString()!,17,Sea,true);h.Margin=new(0,0,0,8);DockPanel.SetDock(h,Dock.Top);p.Children.Add(h);
    p.Children.Add(Records("appointments",day,day,table,compact:true,defaults:new(){{"area_id",a["id"].ToString()}}));
-   var b=Box(p,Pad(9,8));b.Margin=new(0,0,10,10);b.Height=215;panels.Children.Add(b);
+   var b=Box(p,Pad(9,8));b.Margin=new(0,0,10,10);b.Height=215;
+   if(cache is null||cache.MayWrite("appointments"))AllowMove(b,day,Convert.ToInt64(a["id"]),a["name"].ToString()!);
+   panels.Children.Add(b);
   }
   stack.Children.Add(panels);var consent=Records("consents",day,day,compact:true);var c=new DockPanel();var lab=Text("Aufklärungen",17,Sea,true);DockPanel.SetDock(lab,Dock.Top);c.Children.Add(lab);c.Children.Add(consent);var cb=Box(c);cb.Height=225;stack.Children.Add(cb);
   return new ScrollViewer{Content=stack,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
@@ -283,13 +312,16 @@ internal sealed class MainWindow:Window {
     a.Margin=new(0,1,0,1);a.Padding=Pad(4,2);a.HorizontalContentAlignment=HorizontalAlignment.Left;a.MinHeight=20;a.FontSize=11;
     a.Background=Equals(r["status"],"Laufend")?Color("#FBE8C7"):Equals(r["status"],"Abgesagt")?Color("#FCE2E4"):Color("#E8F4FC");
     a.ToolTip=r["start"]+" · "+areaName+" · "+r["status"]+(staffName==""?"":" · "+staffName);
-    AutomationProperties.SetName(a,a.ToolTip.ToString());p.Children.Add(a);
+    AutomationProperties.SetName(a,a.ToolTip.ToString());
+    if(write)BeginMove(a,()=>r);
+    p.Children.Add(a);
    }
    if(items.Length>3)p.Children.Add(Button("+ "+(items.Length-3)+" weitere",OpenDay));
    var tile=new Border{Child=p,Padding=Pad(5,4),Margin=new(2),BorderBrush=Line,BorderThickness=new(1),CornerRadius=new(8),Background=x.Month!=day.Month?Milk:x.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday?Color("#EAF3FA"):Paper};
    if(write){
     var menu=new ContextMenu();var n=new MenuItem{Header="Neuer Termin an diesem Tag"};
     n.Click+=(_,_)=>{if(Edit(sheet,null,null,x))Render();};menu.Items.Add(n);tile.ContextMenu=menu;
+    AllowMove(tile,x,null,null);
    }
    At(g,tile,1+i/7,i%7);
   }
@@ -331,6 +363,33 @@ internal sealed class MainWindow:Window {
   var panel=new DockPanel();var controls=new WrapPanel{Margin=new(0,0,0,8)};DockPanel.SetDock(controls,Dock.Top);
   var grid=MakeGrid(shown,sheet,compact,true);
   bool pending=false;
+  async Task PasteBlock(){
+   if(pending||grid.CurrentItem is not DataRowView selected||grid.CurrentColumn is not FieldColumn selectedColumn)return;
+   try{
+    if(grid.CurrentCell.IsValid&&FindAncestor<DataGridCell>(Keyboard.FocusedElement as DependencyObject)?.IsEditing==true){feedback.Text="Zellbearbeitung zuerst abschließen.";return;}
+    if(!Clipboard.ContainsText())throw new ArgumentException("Keine tabellarischen Daten in der Zwischenablage.");
+    var displayed=grid.Items.Cast<object>().OfType<DataRowView>().ToList();
+    int at=displayed.IndexOf(selected);
+    if(at<0)throw new ArgumentException("Bitte zuerst eine gespeicherte Zielzelle markieren.");
+    var cols=grid.Columns.OfType<FieldColumn>().Where(c=>c.Visibility==Visibility.Visible&&c.DisplayIndex>=selectedColumn.DisplayIndex).OrderBy(c=>c.DisplayIndex).Select(c=>c.Field).ToArray();
+    var changes=TableBatch.Plan(sheet,displayed.Skip(at).Select(r=>r.Row).ToArray(),cols,Clipboard.GetText());
+    if(changes.Apply.Length==0){feedback.Text="Keine Werte geändert.";return;}
+    if(MessageBox.Show($"{changes.Apply.Length} gespeicherte Zeile(n) als gemeinsamen Block ändern?","NEOS · Einfügen",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+    pending=true;busyEdits++;grid.IsEnabled=false;feedback.Text="Einfügeblock wird atomar gespeichert …";
+    try{
+     var count=await Task.Run(()=>store.SaveBatch(name,changes.Apply));undo[draftKey]=changes.Undo;
+     Refresh();feedback.Text=$"{count} Zeile(n) bestätigt. Strg+Z widerruft diesen Block, sofern niemand eine betroffene Zeile geändert hat.";
+    }finally{grid.IsEnabled=true;busyEdits--;pending=false;}
+   }catch(Exception e){feedback.Text="Kein Einfügeblock bestätigt. "+e.Message;}
+  }
+  async Task UndoBlock(){
+   if(pending||!undo.TryGetValue(draftKey,out var values)){feedback.Text="Kein bestätigter Block zum Rückgängigmachen.";return;}
+   if(MessageBox.Show("Den zuletzt bestätigten Einfügeblock zurücknehmen?","NEOS · Rückgängig",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+   pending=true;busyEdits++;grid.IsEnabled=false;
+   try{await Task.Run(()=>store.SaveBatch(name,values));undo.Remove(draftKey);Refresh();feedback.Text="Einfügeblock zurückgenommen.";}
+   catch(Exception e){if(e is Conflict)undo.Remove(draftKey);feedback.Text="Nichts zurückgenommen. "+e.Message;}
+   finally{grid.IsEnabled=true;busyEdits--;pending=false;}
+  }
   void Refresh(){if(!grid.IsLoaded)return;if(cache is not null||refresh is null)Render();else {labelCache.Clear();refresh();}}
   DataRowView? Current()=>grid.CurrentItem as DataRowView??grid.SelectedItem as DataRowView;
   void InsertDraft(Dictionary<string,string?> values,bool focus) {
@@ -381,11 +440,19 @@ internal sealed class MainWindow:Window {
   if(!compact)controls.Children.Add(Text("Zelle anklicken  ·  Enter / Tab speichert  ·  Esc verwirft",12,Muted));
   var menu=new ContextMenu();
   void Option(string label,Action action){var i=new MenuItem{Header=label};i.Click+=(_,_)=>action();menu.Items.Add(i);}
-  Option("Neue Zeile",()=>StartDraft(false));Option("Details öffnen",Details);if(name=="appointments")Option("Termin kopieren",()=>StartDraft(true));
+  Option("Neue Zeile",()=>StartDraft(false));Option("Details öffnen",Details);if(name=="appointments"){Option("Termin kopieren",()=>StartDraft(true));Option("Termin verschieben …",Details);}
   var cmCopy=new MenuItem{Header="Markierte Zellen kopieren",Command=ApplicationCommands.Copy,CommandTarget=grid};menu.Items.Add(cmCopy);
+  var paste=new MenuItem{Header="Mehrzellenblock einfügen",InputGestureText="Strg+V"};paste.Click+=async(_,_)=>await PasteBlock();menu.Items.Add(paste);
+  var revert=new MenuItem{Header="Letzten Einfügeblock zurücknehmen",InputGestureText="Strg+Z"};revert.Click+=async(_,_)=>await UndoBlock();menu.Items.Add(revert);
+  grid.PreviewKeyDown+=async (_,e)=>{
+   if((Keyboard.Modifiers&ModifierKeys.Control)==0||FindAncestor<DataGridCell>(e.OriginalSource as DependencyObject)?.IsEditing==true)return;
+   if(e.Key==Key.V){e.Handled=true;await PasteBlock();}
+   if(e.Key==Key.Z){e.Handled=true;await UndoBlock();}
+  };
+
   var cmDelete=new MenuItem{Header="Zeile löschen / Entwurf verwerfen"};cmDelete.Click+=async (_,_)=>await DeleteSelection();menu.Items.Add(cmDelete);grid.ContextMenu=menu;
   grid.PreviewMouseLeftButtonDown+=(_,e)=>{
-   if(pending||(Keyboard.Modifiers&(ModifierKeys.Control|ModifierKeys.Shift))!=0)return;
+   if(pending||(Keyboard.Modifiers&(ModifierKeys.Control|ModifierKeys.Shift|ModifierKeys.Alt))!=0)return;
    var cell=FindAncestor<DataGridCell>(e.OriginalSource as DependencyObject);
    if(cell is null||cell.IsEditing||cell.IsReadOnly)return;
    Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>{if(cell.IsKeyboardFocusWithin&&grid.IsLoaded&&!pending)grid.BeginEdit();}));
@@ -421,7 +488,47 @@ internal sealed class MainWindow:Window {
    }));
   };
   grid.BeginningEdit+=(_,e)=>{if(pending)e.Cancel=true;};
+  if(name=="appointments")BeginMove(grid,()=>Current()?.Row);
   panel.Children.Add(controls);panel.Children.Add(grid);return panel;
+ }
+ sealed record AppointmentDrag(Guid Session,long Id,long Revision,Dictionary<string,string?> Values);
+ void BeginMove(FrameworkElement source,Func<DataRow?> selected){
+   Point? origin=null;AppointmentDrag? item=null;
+   source.PreviewMouseLeftButtonDown+=(_,e)=>{
+    origin=null;item=null;
+    if((Keyboard.Modifiers&ModifierKeys.Alt)==0||busyEdits>0)return;
+    var row=FindAncestor<DataGridRow>(e.OriginalSource as DependencyObject)?.Item as DataRowView;
+    var data=row?.Row??selected();if(data is null||Convert.ToInt64(data["id"])<=0)return;
+    origin=e.GetPosition(source);
+    item=new(dragSession,Convert.ToInt64(data["id"]),Convert.ToInt64(data["rev"]),GridDraft.Values(Model.Get("appointments"),data));
+   };
+   source.PreviewMouseLeftButtonUp+=(_,_)=>{origin=null;item=null;};
+   source.PreviewMouseMove+=(_,e)=>{
+    if(e.LeftButton!=MouseButtonState.Pressed||origin is not Point p||item is not AppointmentDrag a)return;
+    var v=e.GetPosition(source);
+    if(Math.Abs(v.X-p.X)<SystemParameters.MinimumHorizontalDragDistance&&Math.Abs(v.Y-p.Y)<SystemParameters.MinimumVerticalDragDistance)return;
+    origin=null;item=null;e.Handled=true;
+    DragDrop.DoDragDrop(source,new DataObject(typeof(AppointmentDrag),a),DragDropEffects.Move);
+   };
+ }
+ void AllowMove(FrameworkElement target,DateOnly date,long? area,string? label){
+   target.AllowDrop=true;
+   static AppointmentDrag? Data(DragEventArgs e)=>e.Data.GetDataPresent(typeof(AppointmentDrag))?e.Data.GetData(typeof(AppointmentDrag)) as AppointmentDrag:null;
+   target.DragOver+=(_,e)=>{e.Effects=busyEdits==0&&Data(e) is AppointmentDrag a&&a.Session==dragSession?DragDropEffects.Move:DragDropEffects.None;e.Handled=true;};
+   target.Drop+=async (_,e)=>{
+    e.Handled=true;
+    if(busyEdits>0||Data(e) is not AppointmentDrag a||a.Session!=dragSession)return;
+    var change=new Dictionary<string,string?>(a.Values);
+    var old=change["day"];var oldArea=change["area_id"];
+    change["day"]=Iso(date);if(area.HasValue)change["area_id"]=area.Value.ToString(CultureInfo.InvariantCulture);
+    if(old==change["day"]&&oldArea==change["area_id"])return;
+    if(MessageBox.Show($"Termin von {old}, {change["start"]} auf {date:dd.MM.yyyy}, {change["start"]} verschieben?"+(label is null?"":"\nZielbereich: "+label),
+        "NEOS · Termin verschieben",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+    busyEdits++;feedback.Text="Terminänderung wird geprüft …";
+    try{await Task.Run(()=>store.Save("appointments",a.Id,a.Revision,change));Render();feedback.Text="Verschiebung bestätigt.";}
+    catch(Exception x){feedback.Text="Termin nicht als verschoben bestätigt. "+x.Message;}
+    finally{busyEdits--;}
+   };
  }
  static T? FindAncestor<T>(DependencyObject? v) where T:DependencyObject{
   for(var o=v;o is not null;){
