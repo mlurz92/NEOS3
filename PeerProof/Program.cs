@@ -42,7 +42,7 @@ await using var raft = new RaftCluster(new RaftCluster.TcpConfiguration(new IPEn
     TransmissionBlockSize = 4096
 })
 {
-    ElectionTimeoutBoundaries = new() { LowerValue = 450, UpperValue = 850 },
+    ElectionTimeoutBoundaries = new() { LowerValue = 1500, UpperValue = 3000 },
     ColdStart = false,
     AuditTrail = new WriteAheadLog(new WriteAheadLog.Options { Location = log.FullName }, state)
 };
@@ -75,7 +75,7 @@ while (await Console.In.ReadLineAsync(stopping.Token) is { } line)
                 continue;
             }
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(leader, stopping.Token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
             await raft.ApplyReadBarrierAsync(timeout.Token);
             Reply(new { ok = !leader.IsCancellationRequested });
             continue;
@@ -91,9 +91,17 @@ while (await Console.In.ReadLineAsync(stopping.Token) is { } line)
             continue;
         }
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(leadership, stopping.Token);
-        limit.CancelAfter(TimeSpan.FromSeconds(4));
+        limit.CancelAfter(TimeSpan.FromSeconds(8));
         await raft.ApplyReadBarrierAsync(limit.Token);
-        var next = MakeNext(root, state.Current, title);
+        var baseline = state.Current;
+        var next = await Task.Run(() => MakeNext(root, baseline, title), limit.Token);
+        if (next is null)
+        {
+            await raft.ApplyReadBarrierAsync(limit.Token);
+            Reply(new { ok = true, sha = Convert.ToHexString(SHA256.HashData(state.Current)) });
+            continue;
+        }
+        limit.Token.ThrowIfCancellationRequested();
         // From here an interrupted submission has an unknown outcome. Never base another
         // full-image mutation on this leadership again until a new term establishes its state.
         uncertain = leadership;
@@ -113,7 +121,7 @@ static int Port(string input) => int.TryParse(input, out int port) && port is >=
     ? port : throw new ArgumentException("Invalid test port.");
 static void Reply<T>(T result) => Console.WriteLine("PROOF " + JsonSerializer.Serialize(result));
 
-static byte[] MakeNext(string root, byte[] current, string title)
+static byte[]? MakeNext(string root, byte[] current, string title)
 {
     string dir = Path.Combine(root, "stage-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(dir);
@@ -123,6 +131,9 @@ static byte[] MakeNext(string root, byte[] current, string title)
         if (current.Length > 0) File.WriteAllBytes(db, current);
         var flow = new Store(db, "DEMO-PEER");
         flow.Initialize();
+        // In this proof the unique synthetic title also identifies the immutable
+        // request. A retry in a new term is a receipt, not a second insertion.
+        if (flow.Read("tasks").Rows.Cast<System.Data.DataRow>().Any(row => Equals(row["title"], title))) return null;
         flow.Save("tasks", null, 0, new Dictionary<string, string?> {
             ["title"] = title, ["day"] = "2026-12-14", ["status"] = "Offen", ["priority"] = "Normal" });
         flow.Backup(image);

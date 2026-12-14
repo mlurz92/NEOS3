@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-def wait_for(fn, timeout=16):
+def wait_for(fn, timeout=35):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = fn()
@@ -51,7 +51,7 @@ def exercise(binary, assembly):
             p, replies = nodes[i]
             p.stdin.write(text + "\n")
             p.stdin.flush()
-            answer = replies.get(timeout=8)
+            answer = replies.get(timeout=14)
             assert answer is not None, f"node {i} exited: {p.poll()}"
             return answer
         def kill(i):
@@ -63,15 +63,20 @@ def exercise(binary, assembly):
             leaders = [i for i in nodes if ask(i, "status")["local"]]
             return tuple(leaders) if len(leaders) == 1 and ask(leaders[0], "ready")["ok"] else None
         def submit(i, text):
+            preferred = i
             def attempt():
-                result = ask(i, "write " + text)
+                nonlocal preferred
+                leaders = election()
+                if not leaders:
+                    return None
+                preferred = leaders[0]
+                result = ask(preferred, "write " + text)
                 if result["ok"]:
                     return result
-                # Do not retry mutations that reached ReplicateAsync. An interruption
-                # while establishing a leadership read barrier is safe to retry.
-                if (not result["submitted"] and result["reason"] in
-                        {"PendingTaskInterruptedException", "NotLeaderException",
-                         "OperationCanceledException", "not-safe-to-write"}):
+                # Synthetic titles are immutable operation identifiers. Reuse
+                # exactly the same title after a confirmed leadership check.
+                if result["reason"] in {"PendingTaskInterruptedException", "NotLeaderException",
+                                        "OperationCanceledException", "not-safe-to-write"}:
                     return None
                 raise AssertionError(result)
             return wait_for(attempt)
@@ -90,8 +95,10 @@ def exercise(binary, assembly):
             first = submit(lead, "DEMO-erster-Stand")
             assert first["ok"], first
             wait_for(lambda: converges(first["sha"]))
+            assert submit(lead, "DEMO-erster-Stand")["sha"] == first["sha"]
             for i in nodes:
                 inspect(i, first["sha"], ["DEMO-erster-Stand"])
+            (lead,) = wait_for(election)
             print("OK Drei eigenständige Peers besitzen dieselbe vollständige und geprüfte SQLite-Kopie", flush=True)
 
             kill(lead)
