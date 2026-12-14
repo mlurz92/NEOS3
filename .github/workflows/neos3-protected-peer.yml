@@ -39,6 +39,6 @@ jobs:
           if (!(Test-Path -LiteralPath $result)) { throw 'Startprüfprotokoll fehlt.' }
           $lines=@(Get-Content -LiteralPath $result)
           $lines | Write-Output
-          if ($p.ExitCode -ne 0 -or @($lines | Where-Object { $_ -like 'OK Geschützter Start:*' }).Count -ne 10) {
+          if ($p.ExitCode -ne 0 -or @($lines | Where-Object { $_ -like 'OK Geschützter Start:*' }).Count -ne 12) {
             throw 'Geschützter Startpfad nicht bestanden.'
           }

@@ -78,7 +78,8 @@
     {
       "id": "P14",
       "expected": "Alte Sicherung nach Verdichtung",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Verschlüsselte Archivvereinigung und Prüfung aktueller Richtlinie; Journalverdichtung und reale Wiederherstellung nach Verdichtung nicht nachgewiesen."
     },
     {
       "id": "P15",
@@ -165,17 +166,20 @@
     {
       "id": "P30",
       "expected": "Vollständiger Verlust eines Clients",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Komponententest: getrennte Replik mit neuem lokalen Schlüssel und dedupliziertem Nachlauf. Kein verlorener Klinik-PC ersetzt."
     },
     {
       "id": "P31",
       "expected": "Wiederherstellung des gesamten Netzes",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Mehrere verschlüsselte Archive werden unter der vorgegebenen neueren Richtlinie in neue Replik vereinigt; kein Wiederaufbau eines gesamten realen Kliniknetzes."
     },
     {
       "id": "P32",
       "expected": "Ausgefallenes Sicherungsziel",
-      "status": "not_run"
+      "status": "component_only",
+      "note": "Windows-Test mit fehlendem Sicherungsziel: bisheriger Beleg bleibt gültig. Kein klinisches Sicherungsziel oder dessen Ausfall getestet."
     },
     {
       "id": "P33",
@@ -453,7 +457,7 @@
       "id": "S39",
       "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 39",
       "status": "component_only",
-      "note": "SQLite-Altstände 1–3 inventarisiert und fiktiven Bestand kontrolliert initialisiert. Kein CSV/XLSX-Assistent, keine vollständige fachliche Umschalt- oder Wiederherstellungsabnahme."
+      "note": "Verschlüsseltes vollständiges Peer-Archiv, fälliger Windows-Testzyklus und isolierte Wiederherstellung. Grenzen stehen in docs/NEOS3-PEER-RECOVERY.md."
     },
     {
       "id": "S40",

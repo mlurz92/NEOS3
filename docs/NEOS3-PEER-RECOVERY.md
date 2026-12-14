@@ -1,0 +1,21 @@
+# NEOS3 · Verschlüsselte Peer-Sicherung und Wiederherstellung
+
+**Fiktiver, isolierter Entwicklungsnachweis.** Nicht für Klinikdaten. Ein erfolgreicher Restore erzeugt eine getrennte, verschlüsselte Replik. Er aktiviert weder einen Windows-Benutzer noch ein Gerät im Netz und überschreibt keine aktive Instanz.
+
+## Sicherung im geschützten Windows-Testprofil
+
+- Optional: ein bereits vorhandener, disjunkter lokaler Ordner in `BackupFolder` und ein Intervall von 1–168 Stunden in `BackupIntervalHours` (Standard 24). Der separate 256-Bit-Sicherungsschlüssel liegt in `backup.key.dpapi` des geschützten Profils. Er darf nicht mit dem Journal- oder neuen Replikschlüssel identisch sein. Die unabhängig verwahrte autorisierte Kopie ist notwendig, wenn das ursprüngliche Windows-Profil ausfällt.
+- Nur das geöffnete geschützte Programm besitzt einen Sicherungszyklus. Nach dem Öffnen werden fällige Sicherungen nachgeholt, danach wird minütlich auf Fälligkeit geprüft. Der DPAPI-geschützte Beleg verhindert, dass bei jedem Start eine noch nicht fällige Kopie entsteht. Er dokumentiert die angelegte Datei, nicht die Widerstandsfähigkeit des Sicherungsmediums. Fehler am Ziel werden nicht als Erfolg quittiert; es gibt keinen Dienst im Hintergrund, keine Löschung älterer Kopien und keinen stillen Wechsel auf ein anderes Ziel.
+- Der Datenstand stammt aus einer konsistenten SQLite-Lesetransaktion und enthält die vollständige Gerätehistorie einschließlich noch nicht anwendbarer und quarantänisierter Vorgänge. Das Format NEOSPB03 schützt die Pakete vor Manipulation und Verschiebung: AES-256-GCM je Rahmen, pro Archiv mit zufälligem Salz abgeleiteter HKDF-Schlüssel, gebundene Netzwerk-ID, Rahmenfolge und verpflichtender verschlüsselter Abschluss. Temporäre Sicherungsdateien enthalten keinen Klartext. Das Ziel wird erst nach Flush übernommen; Sicherungen dürfen nicht überschrieben werden. Netzwerk-ID, Format, Dateigröße und Zeit im Dateinamen sind keine verschlüsselten Nutzinhalte.
+
+## Isolierter Restore
+
+Der Testpfad `Journal.RestorePeerBackups` benötigt 1–20 Archive samt ihren getrennten Recovery-Schlüsseln, die **unabhängig bereitgestellte aktuelle signierte Vertrauensrichtlinie**, die bisher benötigten historischen Geräteprüfschlüssel und einen frischen SQLCipher-Replikschlüssel. Er führt eine Vereinigung der signierten Operationen durch, nicht eine Überschreibung mit dem jüngsten Dateidatum. Richtlinienrücksprünge werden auch bei einem isolierten/neuen Ziel gegenüber den Richtlinien in den Archiven abgewiesen. Sind signierte Historie oder Gerätezuordnungen nicht prüfbar, wird die Wiederherstellung abgebrochen.
+
+Jede Quelldatei wird vollständig authentifiziert. Die neue Datenbank entsteht ausschließlich in verschlüsselter Staging-Ablage. Signaturen, Rollen, Widerrufe, Abhängigkeiten, Integrität und SQLite-Verknüpfungen werden erneut geprüft. Bestätigte ältere Vorgänge bleiben erhalten; widerrufene oder davon abhängige Vorgänge werden nicht wieder fachlich angewandt. Quarantäne und fehlende Abhängigkeiten stehen getrennt im Ergebnis. Verschiedene Quellen werden anhand der signierten Vorgangs-ID dedupliziert. Schlägt eine Quelle fehl, wird auch keine Teilreplik veröffentlicht.
+
+## Prüfgrenzen
+
+In automatisierten Tests: bestätigte Änderung im aktiven WAL, verschiedene exklusive Peer-Änderungen in zwei Archiven, erneute Sicherung der Quarantäne, späterer Nachlauf ohne Duplikate, veraltete Sicherheitsregel, falscher Schlüssel, abgebrochene Quelle und dauerhaft unveränderte Zielreplik. Der native Windows-Test kontrolliert die fällige erste Erstellung und überspringt einen zweiten Lauf im bereits quittierten Intervall und weist ein fehlendes Ziel ab, ohne den bisherigen Beleg zu ersetzen.
+
+Vor klinischer Nutzung bleiben unter anderem das freigegebene unabhängige Backupmedium, Schlüsselhinterlegung und -rotation unter Vier-Augen-Kontrolle, der organisatorische Restore-Freigabepfad, Nachweis eines ausreichend aktuellen Richtlinienstands außerhalb der Sicherung, Wiederaufnahme in einem getrennten Klinik-Testnetz, Strom-/Datenträgerausfall, die Löschrichtlinie über Archive hinweg sowie Langzeit- und Referenzlasttests erforderlich. Es gibt hier keine automatische Aktivierung einer aus einem Backup wiederhergestellten Instanz.

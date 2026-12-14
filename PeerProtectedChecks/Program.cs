@@ -101,8 +101,120 @@ try {
       "Geschützter Journalpfad folgt keinem umgeleiteten Datenverzeichnis");
    Check(!File.Exists(Path.Combine(outside,"journal.sqlite")),"Pfadprüfung erfolgt vor dem Schreiben");
   }
+  CheckRecovery();
   if(OperatingSystem.IsWindows())CheckWindows();
 }finally{CryptographicOperations.ZeroMemory(key);Directory.Delete(root,true);}
+
+void CheckRecovery(){
+    using var it=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    using var security=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var ia=it.ExportSubjectPublicKeyInfo();var sa=security.ExportSubjectPublicKeyInfo();
+    var now=DateTimeOffset.UtcNow;
+    const string sidA="S-1-5-21-99-88-77-11",sidB="S-1-5-21-99-88-77-22";
+    string devA=Protocol.Identity(identity),devB=Protocol.Identity(relay);
+    SignedPeerRole Sign<T>(T doc){
+        byte[] raw=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(doc);
+        return new(raw,it.SignData(raw,HashAlgorithmName.SHA256),security.SignData(raw,HashAlgorithmName.SHA256));
+    }
+    PeerRoleSession Role(string sid,string device)=>PeerRoleSession.Verify(Sign(new PeerRoleDocument(
+        PeerRoleSession.SyntheticDomain,network,device,sid,1,now.AddMinutes(-2),now.AddHours(1),
+        [new("tasks",PeerPermission.Read|PeerPermission.Create|PeerPermission.Update)],0)),ia,sa,network,device,sid,1);
+    var oldDoc=new PeerSecurityDocument(PeerSecurityPolicy.Domain,network,1,[],now.AddMinutes(-3),now.AddHours(2));
+    var policy=PeerSecurityPolicy.Verify(Sign(oldDoc),ia,sa,network);
+    byte[] kA=RandomNumberGenerator.GetBytes(32),kB=RandomNumberGenerator.GetBytes(32),rec=RandomNumberGenerator.GetBytes(32),
+        escrow=RandomNumberGenerator.GetBytes(32),escrow2=RandomNumberGenerator.GetBytes(32);
+    try {
+        var old=new Store(At("recovery-seed.sqlite"),"DEMO");
+        old.Initialize();old.Seed();
+        var plan=LegacyMigration.Inspect(At("recovery-seed.sqlite"),network,Guid.NewGuid());
+        LegacyMigration.SaveIndependentArchive(At("recovery-seed.sqlite"),plan,At("recovery-seed.aes"),escrow);
+        string archiveA=At("archive-A.neosbackup"),archiveB=At("archive-B.neosbackup"),recovered=At("combined.sqlite");
+        var rsA=Role(sidA,devA);var rsB=Role(sidB,devB);
+        Guid first,retired,bOnly;
+        string firstEvent;
+        using(var a=Journal.OpenEncrypted(At("recovery-a.sqlite"),network,grants,kA,securityPolicy:policy))
+        using(var b=Journal.OpenEncrypted(At("recovery-b.sqlite"),network,grants,kB,securityPolicy:policy)){
+            LegacyMigration.ApplyApprovedArchive(a,identity,plan,At("recovery-seed.aes"),escrow);
+            foreach(var item in a.Offer(0,64))b.Receive(item.Change);
+            var viewA=new AuthorizedPeerData(a,identity,rsA);var viewB=new AuthorizedPeerData(b,relay,rsB);
+            viewA.Save("tasks",null,0,TaskFields("DEMO_RECOVERY_NEOS_FIRST"));
+            var entry=a.Offer(0,64).Last().Change;
+            first=RecordOf(entry);firstEvent=Convert.ToHexString(SHA256.HashData(entry.Body));
+            // Pin a read transaction to force an uncheckpointed first-replica update.
+            using var observer=new SqliteConnection(new SqliteConnectionStringBuilder{
+                DataSource=At("recovery-a.sqlite"),Password="x'"+Convert.ToHexString(kA)+"'",Pooling=false}.ToString());
+            observer.Open();using var pin=observer.BeginTransaction(deferred:true);using var q=observer.CreateCommand();
+            q.Transaction=pin;q.CommandText="SELECT count(*) FROM ops;";_=q.ExecuteScalar();
+            viewA.Save("tasks",null,0,TaskFields("DEMO_RECOVERY_NEOS_REVOKED"));
+            retired=RecordOf(a.Offer(0,64).Last().Change);
+            viewB.Save("tasks",null,0,TaskFields("DEMO_RECOVERY_NEOS_PEER_B"));
+            bOnly=RecordOf(b.Offer(0,64).Last().Change);
+            Check(File.Exists(At("recovery-a.sqlite-wal")),"Wiederherstellungsfixture enthält bestätigte Änderungen in aktivem WAL");
+            a.CreatePeerBackup(archiveA,escrow);
+            b.CreatePeerBackup(archiveB,escrow2);
+            Expect<IOException>(()=>a.CreatePeerBackup(archiveA,escrow),"Bestehende Peer-Sicherung wird nicht überschrieben");
+        }
+        Check(!Contains(File.ReadAllBytes(archiveA),"DEMO_RECOVERY_NEOS")&&!Contains(File.ReadAllBytes(archiveB),"DEMO_RECOVERY_NEOS"),
+            "Peer-Backups enthalten keine synthetischen Inhalte im Klartext");
+        var latest=PeerSecurityPolicy.Verify(Sign(oldDoc with {Epoch=2,Revocations=[new(sidA,devA,1,[firstEvent])]}),ia,sa,network);
+        var summary=Journal.RestorePeerBackups([new(archiveA,escrow),new(archiveB,escrow2)],recovered,network,grants,rec,latest);
+        Check(summary.Sources==2&&summary.Quarantined==1&&summary.Pending==0,
+            "Zwei Quelldateien werden zusammengeführt; widerrufener Vorgang bleibt in Quarantäne");
+        string newerArchive=At("archive-current.neosbackup");
+        using(var combined=Journal.OpenEncrypted(recovered,network,grants,rec,requireExisting:true,securityPolicy:latest)){
+            Check(combined.Inspect(first).Heads.Single().Operation==firstEvent&&combined.Inspect(bOnly).Heads.Length==1&&
+                combined.Inspect(retired).Heads.Length==0,"Restore erhält bestätigten Altstand und exklusive Gegenstellenänderung, aber keinen widerrufenen Fachstand");
+            combined.CreatePeerBackup(newerArchive,escrow);
+        }
+        string secondRestore=At("recovered-once-more.sqlite");
+        var restoredTwice=Journal.RestorePeerBackups([new(newerArchive,escrow)],secondRestore,network,grants,rec,latest);
+        Check(restoredTwice.Operations==summary.Operations&&restoredTwice.Quarantined==summary.Quarantined,
+            "Ein erneutes Backup protokolliert die Quarantäne vollständig, auch ohne Export in den Fachstand");
+        Expect<UnauthorizedAccessException>(()=>Journal.RestorePeerBackups([new(newerArchive,escrow)],
+            At("no-undo.sqlite"),network,grants,rec,policy),"Archiv mit neuerer Widerrufsregel kann nicht unter älterer Regel restauriert werden");
+        Check(!File.Exists(At("no-undo.sqlite")),"Nicht autorisierter Richtlinienrücksprung veröffentlicht keine Replik");
+        var rejoin=At("rejoin.sqlite");
+        var recoveredOld=Journal.RestorePeerBackups([new(archiveA,escrow),new(archiveB,escrow2)],rejoin,network,grants,rec,policy);
+        Check(recoveredOld.Pending==0&&recoveredOld.Quarantined==0,"Geprüfte unumstrittene Testreplik kann wieder anknüpfen");
+        using(var offline=Journal.OpenEncrypted(rejoin,network,grants,rec,requireExisting:true,securityPolicy:policy))
+        using(var remaining=Journal.OpenEncrypted(At("recovery-b.sqlite"),network,grants,kB,requireExisting:true,securityPolicy:policy)){
+            new AuthorizedPeerData(remaining,relay,rsB).Save("tasks",null,0,TaskFields("DEMO_RECOVERY_NACH_SICHERUNG"));
+            var afterBackup=remaining.Offer(0,64).Last().Change;
+            var id=RecordOf(afterBackup);
+            Check(offline.Inspect(id).Heads.Length==0&&offline.Receive(afterBackup).State==Receipt.Applied&&
+                offline.Receive(afterBackup).AlreadyPresent&&offline.Inspect(id).Heads.Length==1,
+                "Weitere Änderung eines verbliebenen Peers wird nach Restore genau einmal übernommen");
+        }
+        Expect<UnauthorizedAccessException>(()=>Journal.OpenEncrypted(recovered,network,grants,rec,requireExisting:true,securityPolicy:policy),
+            "Das wiederhergestellte Journal startet nicht unter der älteren Richtlinie");
+        var pristine=Digest(recovered);
+        Expect<IOException>(()=>Journal.RestorePeerBackups([new(archiveA,escrow)],recovered,network,grants,rec,latest),
+            "Restore überschreibt keine vorhandene Replik");
+        Check(pristine==Digest(recovered),"Vorhandene Zielreplik bleibt unverändert");
+        string failed=At("not-published.sqlite");
+        Expect<CryptographicException>(()=>Journal.RestorePeerBackups([new(archiveA,escrow2)],failed,network,grants,rec,latest),
+            "Falscher Wiederherstellungsschlüssel öffnet keine Sicherung");
+        byte[] truncated=File.ReadAllBytes(archiveB);File.WriteAllBytes(At("truncated.neosbackup"),truncated[..^10]);
+        Expect<IOException>(()=>Journal.RestorePeerBackups([new(archiveA,escrow),new(At("truncated.neosbackup"),escrow2)],failed,network,grants,rec,latest),
+            "Eine abgeschnittene zweite Sicherung verhindert die Veröffentlichung der gesamten Wiederherstellung");
+        Check(!File.Exists(failed)&&!Directory.GetFiles(root,".neos-recover-*").Any(),
+            "Abgebrochene Wiederherstellung hinterlässt keine neue Replik oder temporären Dateien");
+    }finally{
+        foreach(var value in new[]{kA,kB,rec,escrow,escrow2})CryptographicOperations.ZeroMemory(value);
+    }
+}
+static Dictionary<string,string?> TaskFields(string title)=>new(){
+    ["title"]=title,["day"]="2030-01-08",["status"]="Offen",["priority"]="Normal"
+};
+static Guid RecordOf(SignedChange change){
+    var body=System.Text.Json.JsonSerializer.Deserialize<ChangeSet>(change.Body)!;
+    foreach(var edit in body.Edits){
+        if(edit.Value is null)continue;
+        using var row=System.Text.Json.JsonDocument.Parse(edit.Value);
+        if(row.RootElement.GetProperty("Table").GetString()=="tasks")return edit.RecordId;
+    }
+    throw new InvalidOperationException("Aufgabenänderung fehlt.");
+}
 
 [SupportedOSPlatform("windows")]
 void CheckWindows(){
