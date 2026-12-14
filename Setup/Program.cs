@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Windows;
 using Neos;
 
@@ -16,6 +17,7 @@ internal static class Setup {
 #endif
  [STAThread] static int Main(string[] args){
   try{
+   if(args is ["--package-digest",var destination])return PackageDigest(destination);
    bool smoke=args.Length==2&&args[0]=="--smoke-test"&&Path.GetFileName(args[1])=="neos-setup-smoke.txt"&&Directory.Exists(Path.GetDirectoryName(Path.GetFullPath(args[1])));
    if(args.Length>0&&!smoke)return 4;
    if(!smoke&&MessageBox.Show(Label+" für dieses Windows-Benutzerkonto installieren/aktualisieren?\nVorhandene Testdaten bleiben unverändert. Verknüpfungen werden auf dem Desktop und im Startmenü angelegt.",Label,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return 0;
@@ -50,6 +52,21 @@ internal static class Setup {
    else if(args is ["--smoke-test",var result])File.WriteAllText(result,"FAILED: "+e.Message);
    return 1;
   }
+ }
+ static int PackageDigest(string destination){
+  string path=Path.GetFullPath(destination);
+  if(Path.GetFileName(path)!="neos-payload-digest.txt"||!Directory.Exists(Path.GetDirectoryName(path)))return 4;
+  var assembly=Assembly.GetExecutingAssembly();
+  using var payload=assembly.GetManifestResourceStream("Neos.Payload")??throw new InvalidDataException("Kein Programmpaket enthalten.");
+  using var expected=assembly.GetManifestResourceStream("Neos.PayloadSha")??throw new InvalidDataException("Paket-Hash fehlt.");
+  using var reader=new StreamReader(expected);
+  string digest=Convert.ToHexString(SHA256.HashData(payload));
+  if(!string.Equals(digest,reader.ReadToEnd().Trim(),StringComparison.OrdinalIgnoreCase))
+   throw new InvalidDataException("Das eingebettete Paket stimmt nicht mit seinem Hash überein.");
+  using var target=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+  using var writer=new StreamWriter(target);
+  writer.WriteLine(digest.ToLowerInvariant());
+  return 0;
  }
  static void WriteShortcut(string folder,string exe,string installRoot){
   if(string.IsNullOrWhiteSpace(folder)||!Directory.Exists(folder))throw new IOException("Windows-Ordner ist nicht verfügbar.");

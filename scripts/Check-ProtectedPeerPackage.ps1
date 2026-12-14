@@ -34,6 +34,13 @@ $argsList=@('publish','Setup/Setup.csproj','-c','Release','-r','win-x64','--self
 dotnet @argsList
 if ($LASTEXITCODE -ne 0) { throw 'Geschützter Installer konnte nicht gebaut werden.' }
 $setup=Join-Path $setupDir 'NEOS3-Setup.exe'
+$payloadReport=Join-Path $base 'neos-payload-digest.txt'
+$d=Start-Process $setup -ArgumentList ('--package-digest "{0}"' -f $payloadReport) -PassThru
+if (!$d.WaitForExit(90000)) { $d.Kill(); throw 'Prüfung des Installer-Payloads hat das Zeitlimit überschritten.' }
+if ($d.ExitCode -ne 0 -or !(Test-Path -LiteralPath $payloadReport) -or
+    (Get-Content -LiteralPath $payloadReport -Raw).Trim() -ine (Get-FileHash -LiteralPath $zip).Hash) {
+ throw 'Installer enthält nicht das geprüfte portable Paket.'
+}
 $report=Join-Path $base 'neos-setup-smoke.txt'
 for($i=0;$i -lt 2;$i++){
  if(Test-Path -LiteralPath $report){Remove-Item -LiteralPath $report}

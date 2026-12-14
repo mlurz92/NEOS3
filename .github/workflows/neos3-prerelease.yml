@@ -1,24 +1,15 @@
-name: NEOS3 Windows-Testrelease
+name: NEOS3 Historischer Windows-Pakettest (ohne Veröffentlichung)
 on:
-  push:
-    branches: [main]
-    paths:
-      - release/version.txt
-      - .github/workflows/neos3-prerelease.yml
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: neos3-prerelease
-  cancel-in-progress: true
 jobs:
-  build-test-release:
-    if: github.repository == 'mlurz92/NEOS3' && github.ref == 'refs/heads/main'
+  verify-historical-package:
+    if: github.repository == 'mlurz92/NEOS3'
     timeout-minutes: 30
     runs-on: windows-2022
-    permissions: { contents: write }
     steps:
-      - name: Checkout des Merge-Commits
+      - name: Checkout des ausdrücklich gewählten Commits
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -26,26 +17,6 @@ jobs:
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.100
-      - name: Bauen, Windows prüfen und Pakete erstellen
+      - name: Historischen Teststand isoliert bauen, nicht veröffentlichen
         shell: pwsh
         run: ./scripts/Build-Release.ps1 -ExpectedSha $env:GITHUB_SHA
-      - name: Vorabrelease exakt für diesen Commit veröffentlichen
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: mlurz92/NEOS3
-        run: |
-          $ErrorActionPreference='Stop'
-          $v=(Get-Content release/version.txt -Raw).Trim()
-          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw 'Ungültige Versionskennung' }
-          $tag="v$v-test.1"
-          $files=@(Get-ChildItem release-out -File | Where-Object { $_.Extension -in '.zip','.exe' -or $_.Name -eq 'SHA256SUMS.txt' } | ForEach-Object FullName)
-          if ($files.Count -ne 4) { throw 'Unvollständige Release-Dateien' }
-          gh release create $tag --target $env:GITHUB_SHA --title "NEOS3 $v – Windows-Testversion" --notes-file release/notes.md --draft --prerelease --latest=false
-          if ($LASTEXITCODE -ne 0) { throw 'Release-Entwurf nicht erstellt; vorhandene Releases werden nicht überschrieben.' }
-          gh release upload $tag @files
-          if ($LASTEXITCODE -ne 0) { throw 'Upload fehlgeschlagen; veröffentliche unvollständiges Release nicht.' }
-          $state=gh release view $tag --json assets,targetCommitish,isDraft | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or !$state.isDraft -or $state.targetCommitish -ne $env:GITHUB_SHA -or $state.assets.Count -ne 4) { throw 'Release-Entwurf nicht vollständig geprüft.' }
-          gh release edit $tag --draft=false --prerelease --latest=false
-          if ($LASTEXITCODE -ne 0) { throw 'Vorabrelease nicht veröffentlicht.' }

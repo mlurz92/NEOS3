@@ -27,6 +27,7 @@ jobs:
         run: dotnet run --project PeerProtectedChecks -c Release -- standard
       - run: python acceptance/check.py validate acceptance/matrix.json
       - run: python acceptance/check_test.py
+      - run: python acceptance/release_gate_test.py
       - name: Isolierte Migration aus fiktiven SQLite-Beständen prüfen
         run: dotnet run --project PeerMigrationChecks -c Release
       - name: Relationale Fachschreibpfade und Peer-Projektion prüfen
