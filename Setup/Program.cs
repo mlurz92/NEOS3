@@ -5,18 +5,26 @@ using System.Windows;
 using Neos;
 
 internal static class Setup {
+#if NEOS_PEER_PACKAGE
+ const string ShortcutName="NEOS3 Peer-Test.lnk";
+ const string Label="NEOS3 · Geschützter Peer-Test";
+ static string InstallRoot()=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NEOS3-Peer-Test","Client");
+#else
  const string ShortcutName="NEOS3 Testversion.lnk";
+ const string Label="NEOS3 · Testinstallation";
+ static string InstallRoot()=>UserInstall.WindowsInstallRoot();
+#endif
  [STAThread] static int Main(string[] args){
   try{
    bool smoke=args.Length==2&&args[0]=="--smoke-test"&&Path.GetFileName(args[1])=="neos-setup-smoke.txt"&&Directory.Exists(Path.GetDirectoryName(Path.GetFullPath(args[1])));
    if(args.Length>0&&!smoke)return 4;
-   if(!smoke&&MessageBox.Show("NEOS3-Testversion für dieses Windows-Benutzerkonto installieren/aktualisieren?\nVorhandene Testdaten bleiben unverändert. Verknüpfungen werden auf dem Desktop und im Startmenü angelegt.","NEOS3 · Testinstallation",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return 0;
+   if(!smoke&&MessageBox.Show(Label+" für dieses Windows-Benutzerkonto installieren/aktualisieren?\nVorhandene Testdaten bleiben unverändert. Verknüpfungen werden auf dem Desktop und im Startmenü angelegt.",Label,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return 0;
    var a=Assembly.GetExecutingAssembly();var v=a.GetName().Version!.ToString(3);
    using var source=a.GetManifestResourceStream("Neos.Payload")??throw new InvalidDataException("Kein Programmpaket enthalten.");
    using var key=a.GetManifestResourceStream("Neos.PayloadSha")??throw new InvalidDataException("Keine Prüfsumme enthalten.");
    using var reader=new StreamReader(key);string digest=reader.ReadToEnd().Trim();
    string? scratch=smoke?Path.GetDirectoryName(Path.GetFullPath(args[1])):null;
-   string root=scratch is not null?Path.Combine(scratch,"install"):UserInstall.WindowsInstallRoot();
+   string root=scratch is not null?Path.Combine(scratch,"install"):InstallRoot();
    string run=UserInstall.Apply(root,v,source,digest);
    if(scratch is not null){
     var desktop=Path.Combine(scratch,"smoke-desktop");var start=Path.Combine(scratch,"smoke-start");

@@ -4,7 +4,7 @@ on:
     branches: [work/peer-offline-journal]
   pull_request:
     branches: [main]
-    paths: ['PeerJournal/**', 'PeerProtectedChecks/**', 'Core/**', 'Desktop/**', '.github/workflows/neos3-protected-peer.yml']
+    paths: ['PeerJournal/**', 'PeerProtectedChecks/**', 'Core/**', 'Desktop/**', 'Setup/**', 'scripts/Check-ProtectedPeerPackage.ps1', '.github/workflows/neos3-protected-peer.yml']
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,7 @@ jobs:
       matrix:
         os: [windows-2022, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -42,3 +42,9 @@ jobs:
           if ($p.ExitCode -ne 0 -or @($lines | Where-Object { $_ -like 'OK Geschützter Start:*' }).Count -ne 13) {
             throw 'Geschützter Startpfad nicht bestanden.'
           }
+      - name: Portable Peer-Paket und Installer ohne Server prüfen
+        if: matrix.os == 'windows-2022'
+        shell: pwsh
+        run: |
+          $base=Join-Path $env:RUNNER_TEMP 'protected-peer-smoke'
+          ./scripts/Check-ProtectedPeerPackage.ps1 -ExpectedSha $env:GITHUB_SHA -Client (Join-Path $base 'client') -Scratch (Join-Path $base 'package-check')
