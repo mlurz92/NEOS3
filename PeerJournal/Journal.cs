@@ -110,10 +110,16 @@ public sealed class Journal {
         return page;
     }
 
-    public int WaitingCount() {
+    public sealed record Unsettled(int Pending,int Quarantined);
+    public Unsettled CountUnsettled() {
         using var c = Open();
-        using var cmd = Cmd(c, null, "SELECT count(*) FROM ops WHERE state=0;");
-        return checked((int)(long)cmd.ExecuteScalar()!);
+        using var cmd = Cmd(c, null, """
+            SELECT COUNT(CASE WHEN state=0 THEN 1 END),COUNT(CASE WHEN state=2 THEN 1 END)
+            FROM ops WHERE state IN (0,2);
+            """);
+        using var r=cmd.ExecuteReader();
+        if(!r.Read()) throw new InvalidDataException("Journalstatus fehlt.");
+        return new(r.GetInt32(0),r.GetInt32(1));
     }
 
     internal sealed record OfferWindow(long Horizon, bool Restart, bool Complete, string? Prefix, JournalPageItem[] Items);

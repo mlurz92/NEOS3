@@ -105,6 +105,10 @@ try {
         "Begrenzte Teilauflösung entfernt keinen unbeteiligten Konfliktkopf");
     a.Publish(ka,new RecordEdit(wide,residual.Select(h=>h.Operation).ToArray(),"DEMO endgültige Entscheidung",true));
     Assert(!a.Inspect(wide).IsConflict,"Konflikte über dem Paketlimit bleiben vollständig auflösbar");
+    var observed = new LocalPeerRuntime.Round(DateTimeOffset.UtcNow,a.CountUnsettled(),
+        [new(Protocol.Identity(ka),LocalPeerRuntime.Contact.HorizonReached,99)]);
+    Assert(observed.Unsettled.Quarantined==1&&!observed.AllConfiguredHorizonsReached,
+        "Erreichter Horizont mit Quarantäne darf nicht als vollständiger Stand gelten");
     var x = Node("tls-a");var y = Node("tls-b");
     using var t1 = TestCertificate();using var t2 = TestCertificate();using var unknown = TestCertificate();
     Guid uid = Guid.NewGuid();

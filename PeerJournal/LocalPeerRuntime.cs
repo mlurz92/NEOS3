@@ -13,8 +13,8 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
     public enum Contact { NotChecked, HorizonReached, Unreachable, TimedOut, Rejected, Incomplete }
     public sealed record Peer(string CertificatePin,int Port);
     public sealed record PeerResult(string CertificatePin,Contact Contact,long? Horizon);
-    public sealed record Round(DateTimeOffset CompletedAt,int PendingChanges,IReadOnlyList<PeerResult> Peers) {
-        public bool AllConfiguredHorizonsReached => Peers.Count>0 && PendingChanges==0 && Peers.All(p=>p.Contact==Contact.HorizonReached);
+    public sealed record Round(DateTimeOffset CompletedAt,Journal.Unsettled Unsettled,IReadOnlyList<PeerResult> Peers) {
+        public bool AllConfiguredHorizonsReached => Peers.Count>0 && Unsettled.Pending==0 && Unsettled.Quarantined==0 && Peers.All(p=>p.Contact==Contact.HorizonReached);
     }
     private readonly TcpListener listener;
     private readonly Journal journal;
@@ -82,7 +82,7 @@ public sealed class LocalPeerRuntime : IAsyncDisposable {
                 using var slots=new SemaphoreSlim(4);
                 var assessed=await Task.WhenAll(peers.Select(p=>Assess(p,slots,budget.Token))).ConfigureAwait(false);
                 lifetime.Token.ThrowIfCancellationRequested();
-                var report=new Round(DateTimeOffset.UtcNow,journal.WaitingCount(),Array.AsReadOnly(assessed));
+                var report=new Round(DateTimeOffset.UtcNow,journal.CountUnsettled(),Array.AsReadOnly(assessed));
                 Volatile.Write(ref last,report);
                 first.TrySetResult(report);
                 await Task.Delay(period,lifetime.Token).ConfigureAwait(false);
