@@ -1,6 +1,8 @@
-NEOS3 ist eine **Windows-x64-Testversion ausschließlich für fiktive Daten**. Keine Freigabe zur Patientenversorgung oder für Klinikdaten. Portable App, Testserver und Benutzer-Setup sind getrennte Downloads.
+## NEOS3 0.4.2 · Windows-Testversion
 
-- Mehrzellen-Einfügen in bestehende Zeilen mit Revisionskontrolle und atomarer Rücknahme bestätigter Blöcke.
-- Benutzerbezogener Installer ohne Anforderung von Administratorrechten. Programmversionen werden getrennt von Testdaten installiert. Das Setup erstellt Desktop- und Startmenü-Verknüpfungen mit dem NEOS-App-Icon.
-- Dieses öffentliche Paket verwendet im Fensterkopf die Textmarke. Das vom Auftraggeber gewählte Favicon ist als App-Icon eingebettet. Die übrigen privat bereitgestellten Originalgrafiken, das Pflichtenheft, Datenbankdateien und interne Konfigurationen werden nicht veröffentlicht.
-- Der Windows-Test auf einem GitHub-Runner ersetzt keine Abnahme im Kliniknetz oder auf Klinik-PCs.
+- Modulwechsel: Das Menü reagiert sofort. Bei rascher Auswahl wird nur die zuletzt angeforderte lokale Ansicht aufgebaut. Eine kurze Bewegung mit einem Einblenden der Überschrift begleitet den eigentlichen Modulwechsel, nicht F5 oder automatische Aktualisierungen. Windows-Einstellungen für reduzierte Animation und hohen Kontrast werden berücksichtigt.
+- Laufende Speicherbestätigungen sperren den Modulwechsel. Die LAN-Aktualisierung prüft nach der Serverantwort erneut, ob gerade editiert wird. Beim Modulwechsel im LAN erscheint der Zielbereich mit Ladehinweis, nicht die Tabelle des vorherigen Bereichs.
+- EXE und Setup behalten das Original-Favicon. Das Setup erstellt wie bisher ohne Administratorrechte eine Desktop- und eine Startmenü-Verknüpfung.
+- Enthält Setup und Portable-ZIP für Windows x64, den separaten Testserver und SHA-256-Prüfsummen.
+
+**Nur für fiktive Testdaten. Kein freigegebener Klinikbetrieb.** Fachliche, organisatorische und technische Freigabepunkte bleiben in der [Prüfmatrix](https://github.com/mlurz92/NEOS3/blob/main/docs/ABNAHME-0.4.2.md) offen.
