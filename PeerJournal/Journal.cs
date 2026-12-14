@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -10,6 +11,7 @@ public sealed class Journal {
     private readonly string connection;
     private readonly Guid network;
     internal Guid Network => network;
+    internal string StoragePath {get;}
     private readonly Dictionary<string, DeviceGrant> trust;
 
     public Journal(string path, Guid network, IEnumerable<DeviceGrant> enrolled) {
@@ -23,8 +25,9 @@ public sealed class Journal {
             trust.Add(Protocol.Identity(k), grant with { PublicKey = grant.PublicKey.ToArray() });
         }
         if (trust.Count < 1) throw new ArgumentException("Geräteliste ist leer.");
+        StoragePath=Path.GetFullPath(path);
         connection = new SqliteConnectionStringBuilder {
-            DataSource = Path.GetFullPath(path), ForeignKeys = true, Pooling = false, DefaultTimeout = 5
+            DataSource = StoragePath, ForeignKeys = true, Pooling = false, DefaultTimeout = 5
         }.ToString();
         using var c = Open();
         using (var tx = c.BeginTransaction()) {
@@ -107,10 +110,54 @@ public sealed class Journal {
         return page;
     }
 
-    internal bool IsReplayAnchor(long sequence, string operation) {
+    public int WaitingCount() {
         using var c = Open();
-        using var m = Cmd(c, null, "SELECT id FROM ops WHERE seq=$seq AND state<>2;", ("$seq", sequence));
-        return string.Equals(m.ExecuteScalar() as string, operation, StringComparison.Ordinal);
+        using var cmd = Cmd(c, null, "SELECT count(*) FROM ops WHERE state=0;");
+        return checked((int)(long)cmd.ExecuteScalar()!);
+    }
+
+    internal sealed record OfferWindow(long Horizon, bool Restart, bool Complete, string? Prefix, JournalPageItem[] Items);
+
+    internal OfferWindow Window(long after, string? anchor, string? prefix, long? fence, int limit) {
+        using var c = Open();
+        using var tx = c.BeginTransaction(deferred:true);
+        using var high = Cmd(c, tx, "SELECT COALESCE(MAX(seq),0) FROM ops;");
+        long max = (long)high.ExecuteScalar()!;
+        bool restart = fence > max;
+        if (after > 0) {
+            using var find = Cmd(c, tx, "SELECT id FROM ops WHERE seq=$seq AND state<>2;", ("$seq",after));
+            restart |= !string.Equals(find.ExecuteScalar() as string, anchor, StringComparison.Ordinal) ||
+                !string.Equals(Prefix(c,tx,after),prefix,StringComparison.Ordinal);
+        }
+        long ceiling = restart ? max : fence ?? max;
+        var page = new List<JournalPageItem>(limit+1);
+        using (var m = Cmd(c, tx, """
+            SELECT seq,body,signature FROM ops
+            WHERE seq>$seq AND seq<=$max AND state<>2 ORDER BY seq LIMIT $limit;
+            """, ("$seq", restart ? 0 : after), ("$max", ceiling), ("$limit",limit+1)))
+        using (var r = m.ExecuteReader()) {
+            while (r.Read()) page.Add(new(r.GetInt64(0),new((byte[])r[1],(byte[])r[2])));
+        }
+        var items=page.Take(limit).ToArray();
+        long cursor=items.Length>0?items[^1].Sequence:restart?0:after;
+        string? receipt=Prefix(c,tx,cursor);
+        tx.Commit();
+        return new(ceiling,restart,page.Count<=limit,receipt,items);
+    }
+
+    // Test implementation: digest of sequence/operation IDs through the cursor.
+    // Includes quarantined IDs; no journal entry is marked valid by this digest.
+    private static string? Prefix(SqliteConnection c,SqliteTransaction tx,long sequence) {
+        if(sequence==0)return null;
+        using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var select=Cmd(c,tx,"SELECT seq,id FROM ops WHERE seq<=$n ORDER BY seq;",("$n",sequence));
+        using var r=select.ExecuteReader();
+        Span<byte> offset=stackalloc byte[8];
+        while(r.Read()){
+            BinaryPrimitives.WriteInt64BigEndian(offset,r.GetInt64(0));
+            digest.AppendData(offset);digest.AppendData(Convert.FromHexString(r.GetString(1)));
+        }
+        return Convert.ToHexString(digest.GetHashAndReset());
     }
 
     private static ImportResult Insert(SqliteConnection c, SqliteTransaction tx, SignedChange signed, ChangeSet parsed) {

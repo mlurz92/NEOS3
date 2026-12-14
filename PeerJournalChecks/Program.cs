@@ -130,6 +130,8 @@ try {
     var badPin = new LoopbackLink.PullCursor(LoopbackLink.Pin(unknown),0);
     await Rejected(x,y,t1,t2,LoopbackLink.Pin(t2),badPin);
     Console.WriteLine("OK Abweichender Ziel-Fingerprint wird abgewiesen");
+    await RunLifecycle(Node,ka,kb);
+
 } finally { Directory.Delete(root, true); }
 
 static void Assert(bool condition,string title) {
@@ -172,4 +174,99 @@ static async Task Rejected(Journal host,Journal dialer,X509Certificate2 hc,X509C
            pull.Exception!.InnerExceptions.Any(e => e is AuthenticationException or IOException)) {return;}
         throw new InvalidOperationException("Nicht vertraute TLS-Gegenstelle hat Testdaten übertragen.");
     } finally {listener.Stop();}
+}
+
+static async Task RunLifecycle(Func<string,Journal> make,ECDsa ka,ECDsa kb) {
+    using var c1=TestCertificate();using var c2=TestCertificate();using var c3=TestCertificate();
+    var ports=AllocatePorts(4);
+    var a=make("runtime-a");var b=make("runtime-b");var c=make("runtime-c");
+    Guid va=Guid.NewGuid(),vb=Guid.NewGuid(),vc=Guid.NewGuid();
+    a.Publish(ka,new RecordEdit(va,[],"DEMO A exklusiv"));
+    b.Publish(kb,new RecordEdit(vb,[],"DEMO B exklusiv"));
+    c.Publish(ka,new RecordEdit(vc,[],"DEMO C exklusiv"));
+    var plus=Enumerable.Range(0,7).Select(_=>Guid.NewGuid()).ToArray();
+    foreach(var id in plus)b.Publish(kb,new RecordEdit(id,[],"DEMO Seite"));
+    var pa=new LocalPeerRuntime.Peer(LoopbackLink.Pin(c1),ports[0]);
+    var pb=new LocalPeerRuntime.Peer(LoopbackLink.Pin(c2),ports[1]);
+    var pc=new LocalPeerRuntime.Peer(LoopbackLink.Pin(c3),ports[2]);
+    var period=TimeSpan.FromMilliseconds(150);
+    await using var ar=new LocalPeerRuntime(pa.Port,a,c1,[pb,pc],period);
+    var alone=await ar.FirstRound.WaitAsync(TimeSpan.FromSeconds(15));
+    Assert(!alone.AllConfiguredHorizonsReached&&alone.Peers.Count==2&&a.Inspect(va).Heads.Length==1,
+        "Erststart mit geschlossenen Peers weist keinen vollständigen Abgleich aus");
+    Expect<IOException>(()=>{_ = new LocalPeerRuntime(ports[3],a,c2,[pc],period);},
+        "Zweite laufende Sitzung mit demselben Journal wird abgewehrt");
+    await using var br=new LocalPeerRuntime(pb.Port,b,c2,[pa,pc],period);
+    await using var cr=new LocalPeerRuntime(pc.Port,c,c3,[pa,pb],period);
+    var all=new[]{va,vb,vc}.Concat(plus).ToArray();
+    bool Complete() => new[]{a,b,c}.All(j=>all.All(id=>j.Inspect(id).Heads.Length==1))&&
+        new[]{ar,br,cr}.All(r=>r.LastCompletedRound?.AllConfiguredHorizonsReached==true);
+    await Until(Complete,TimeSpan.FromSeconds(22));
+    Console.WriteLine("OK Drei geöffnete Testpeers vereinigen exklusive Offline-Änderungen und mehrseitige Stände");
+    await cr.DisposeAsync();
+    Assert(cr.Completion.IsCompletedSuccessfully,"Schließen beendet alle Absende-/Empfangsaufgaben");
+    await Until(()=>ar.LastCompletedRound?.Peers.Any(x=>x.CertificatePin==pc.CertificatePin&&x.Contact!=LocalPeerRuntime.Contact.HorizonReached)==true,
+        TimeSpan.FromSeconds(10));
+    using(var poke=new TcpClient()) {
+        try {
+            await poke.ConnectAsync(IPAddress.Loopback,pc.Port);
+            throw new InvalidOperationException("Empfangsport ist nach Beenden noch offen.");
+        } catch(SocketException e) when(e.SocketErrorCode==SocketError.ConnectionRefused) { }
+    }
+    Console.WriteLine("OK Nach Schließen ist der Empfangsport nicht erreichbar und der andere Peer meldet keinen vollständigen Zustand");
+    var after=Guid.NewGuid();b.Publish(kb,new RecordEdit(after,[],"DEMO nach Schließen"));
+    Assert(c.Inspect(after).Heads.Length==0,"Geschlossene Sitzung synchronisiert nicht weiter");
+    await using var resumed=new LocalPeerRuntime(pc.Port,c,c3,[pa,pb],period);
+    await Until(()=>c.Inspect(after).Heads.Length==1,TimeSpan.FromSeconds(20));
+    Console.WriteLine("OK Wiederöffnen startet automatischen Nachlauf und gibt die Instanzsperre korrekt frei");
+
+    var extra = make("runtime-fence-host");var receiver = make("runtime-fence-target");
+    for(int n=0;n<6;n++)extra.Publish(ka,new RecordEdit(Guid.NewGuid(),[],"DEMO vor Abgleich"));
+    var cursor=new LoopbackLink.PullCursor(LoopbackLink.Pin(c1),0);
+    var first=await Page(extra,receiver,c1,c2,cursor,null);
+    Assert(first.Horizon==6&&!first.Complete&&first.Cursor.Sequence==4,"Mehrseitiger Startabgleich ermittelt einen festen Horizont");
+    var newer=Guid.NewGuid();extra.Publish(ka,new RecordEdit(newer,[],"DEMO während Abgleich"));
+    var next=await Page(extra,receiver,c1,c2,first.Cursor,first.Horizon);
+    Assert(next.Horizon==6&&next.Complete&&receiver.Inspect(newer).Heads.Length==0,
+        "Neuere Änderung verfälscht den zuvor erfassten Start-Horizont nicht");
+    var tail=await Page(extra,receiver,c1,c2,next.Cursor,null);
+    Assert(tail.Horizon==7&&tail.Complete&&receiver.Inspect(newer).Heads.Length==1,
+        "Nachfolgender Abgleich holt während des Starts eingegangene Änderung nach");
+
+    var path1=make("runtime-prefix-first");var path2=make("runtime-prefix-restored");
+    var keep=Guid.NewGuid();var missing=Guid.NewGuid();
+    path1.Publish(ka,new RecordEdit(keep,[],"DEMO früherer Stand 1"));
+    path2.Publish(ka,new RecordEdit(missing,[],"DEMO früherer Stand 2"));
+    var equalTail=Protocol.Sign(path1Network(),ka,[new(Guid.NewGuid(),[],"DEMO gleiches letztes Paket")]);
+    path1.Receive(equalTail);path2.Receive(equalTail);
+    var baseline=await Page(path1,receiver,c1,c2,cursor,null);
+    var changed=await Page(path2,receiver,c1,c2,baseline.Cursor,null);
+    Assert(changed.Restarted&&changed.Cursor.Sequence==baseline.Cursor.Sequence&&changed.Cursor.Anchor==baseline.Cursor.Anchor&&
+        changed.Cursor.Prefix!=baseline.Cursor.Prefix&&receiver.Inspect(keep).Heads.Length==1&&receiver.Inspect(missing).Heads.Length==1,
+        "Gleiche Sequenz und gleiches letztes Paket verdecken abweichende Historie nicht");
+
+    Guid path1Network()=>System.Text.Json.JsonSerializer.Deserialize<ChangeSet>(path1.Offer(0)[0].Change.Body)!.Network;
+}
+static async Task<LoopbackLink.PullPage> Page(Journal host,Journal dialer,X509Certificate2 hc,X509Certificate2 dc,
+    LoopbackLink.PullCursor cursor,long? horizon) {
+    var listener=new TcpListener(IPAddress.Loopback,0);
+    listener.Start();
+    try {
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var incoming=LoopbackLink.ServeOneAsync(listener,host,hc,[LoopbackLink.Pin(dc)],limit.Token);
+        var outgoing=LoopbackLink.PullPageAsync((IPEndPoint)listener.LocalEndpoint,dialer,dc,cursor,horizon,limit.Token);
+        await Task.WhenAll(incoming,outgoing);
+        return await outgoing;
+    }finally{listener.Stop();}
+}
+static async Task Until(Func<bool> ok,TimeSpan wait) {
+    using var time=new CancellationTokenSource(wait);
+    while(!ok())await Task.Delay(80,time.Token);
+}
+static int[] AllocatePorts(int count) {
+    var sockets=Enumerable.Range(0,count).Select(_=>new TcpListener(IPAddress.Loopback,0)).ToArray();
+    try {
+        foreach(var socket in sockets)socket.Start();
+        return sockets.Select(x=>((IPEndPoint)x.LocalEndpoint).Port).ToArray();
+    } finally {foreach(var socket in sockets)socket.Stop();}
 }

@@ -13,9 +13,10 @@ namespace Neos.PeerJournal;
 public static class LoopbackLink {
     private const int PageSize = 4;
     private const int MaxFrame = 400 * 1024;
-    public sealed record PullCursor(string SourceCertificate, long Sequence, string? Anchor = null);
-    private sealed record Query(int Version, Guid Network, long After, string? Anchor);
-    private sealed record Reply(int Version, Guid Network, bool Restart, JournalPageItem[] Items);
+    public sealed record PullCursor(string SourceCertificate, long Sequence, string? Anchor = null,string? Prefix = null);
+    private sealed record Query(int Version, Guid Network, long After, string? Anchor, string? Prefix,long? Horizon);
+    private sealed record Reply(int Version, Guid Network, long Horizon, bool Restart, bool Complete, string? Prefix,JournalPageItem[] Items);
+    public sealed record PullPage(PullCursor Cursor,long Horizon,bool Complete,bool Restarted);
 
     public static string Pin(X509Certificate certificate) => Convert.ToHexString(SHA256.HashData(certificate.GetRawCertData()));
 
@@ -38,18 +39,22 @@ public static class LoopbackLink {
         }, token);
         if (!IsAllowed(tls.RemoteCertificate, allowed.Contains)) throw new AuthenticationException("Gegenzertifikat nicht registriert.");
         var request = await ReadAsync<Query>(tls, token);
-        if (request.Version != Protocol.Version || request.Network != local.Network || request.After < 0 || !ValidAnchor(request.After,request.Anchor))
+        if (request.Version != Protocol.Version || request.Network != local.Network || request.After < 0 ||
+            request.Horizon < request.After || !ValidAnchor(request.After,request.Anchor,request.Prefix))
             throw new InvalidDataException("Unpassender Synchronisationsauftrag.");
-        bool restart = request.After > 0 && !local.IsReplayAnchor(request.After, request.Anchor!);
-        await WriteAsync(tls, new Reply(Protocol.Version, local.Network, restart,
-            local.Offer(restart ? 0 : request.After, PageSize).ToArray()), token);
+        var window = local.Window(request.After,request.Anchor,request.Prefix,request.Horizon,PageSize);
+        await WriteAsync(tls, new Reply(Protocol.Version,local.Network,window.Horizon,window.Restart,window.Complete,window.Prefix,window.Items), token);
     }
 
     public static async Task<PullCursor> PullOneAsync(IPEndPoint source, Journal local, X509Certificate2 certificate,
-        PullCursor cursor, CancellationToken cancellationToken) {
+        PullCursor cursor, CancellationToken cancellationToken) =>
+        (await PullPageAsync(source,local,certificate,cursor,null,cancellationToken)).Cursor;
+
+    public static async Task<PullPage> PullPageAsync(IPEndPoint source, Journal local, X509Certificate2 certificate,
+        PullCursor cursor,long? horizon,CancellationToken cancellationToken) {
         EnsureLoopback(source);
         ValidateLocal(certificate);
-        if (!Protocol.IsHash(cursor.SourceCertificate) || cursor.Sequence < 0 || !ValidAnchor(cursor.Sequence,cursor.Anchor)) throw new ArgumentException("Ungültiger Übertragungsstand.");
+        if (!Protocol.IsHash(cursor.SourceCertificate) || cursor.Sequence < 0 || horizon < cursor.Sequence || !ValidAnchor(cursor.Sequence,cursor.Anchor,cursor.Prefix)) throw new ArgumentException("Ungültiger Übertragungsstand.");
         bool Match(string pin) => string.Equals(cursor.SourceCertificate, pin, StringComparison.Ordinal);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(TimeSpan.FromSeconds(15));
@@ -64,21 +69,26 @@ public static class LoopbackLink {
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
         }, token);
         if (!IsAllowed(tls.RemoteCertificate, Match)) throw new AuthenticationException("Zielgerät nicht registriert.");
-        await WriteAsync(tls, new Query(Protocol.Version, local.Network, cursor.Sequence, cursor.Anchor), token);
+        await WriteAsync(tls, new Query(Protocol.Version, local.Network, cursor.Sequence, cursor.Anchor,cursor.Prefix,horizon), token);
         var reply = await ReadAsync<Reply>(tls, token);
-        if (reply.Version != Protocol.Version || reply.Network != local.Network || reply.Items is null || reply.Items.Length > PageSize)
+        if (reply.Version != Protocol.Version || reply.Network != local.Network || reply.Horizon < 0 ||
+            (!reply.Restart && (reply.Horizon < cursor.Sequence || horizon.HasValue && horizon != reply.Horizon)) ||
+            reply.Items is null || reply.Items.Length > PageSize || !reply.Complete && reply.Items.Length != PageSize)
             throw new InvalidDataException("Ungültige Antwort vom Testgerät.");
         long next = reply.Restart ? 0 : cursor.Sequence;
         string? anchor = reply.Restart ? null : cursor.Anchor;
         foreach (var item in reply.Items) {
-            if (item is null || item.Sequence <= next || item.Change is null)
+            if (item is null || item.Sequence <= next || item.Sequence > reply.Horizon || item.Change is null)
                 throw new InvalidDataException("Ungültige Reihenfolge im Übertragungsfenster.");
             // Every entry is persisted before returning the new cursor. After interruption
             // the caller retains the prior cursor; idempotency makes the replay safe.
             anchor = local.Receive(item.Change).Operation;
             next = item.Sequence;
         }
-        return cursor with { Sequence = next, Anchor = anchor };
+        if (!ValidAnchor(next,anchor,reply.Prefix) || !reply.Restart && reply.Items.Length==0 &&
+            !string.Equals(cursor.Prefix,reply.Prefix,StringComparison.Ordinal))
+            throw new InvalidDataException("Ungültiger Prüfnachweis für die Übertragungsposition.");
+        return new(cursor with { Sequence = next, Anchor = anchor, Prefix=reply.Prefix },reply.Horizon,reply.Complete,reply.Restart);
     }
 
     private static bool IsAllowed(X509Certificate? remote, Func<string,bool> allow) {
@@ -93,7 +103,7 @@ public static class LoopbackLink {
             throw new AuthenticationException("Ungültiges lokales Testzertifikat.");
     }
 
-    private static bool ValidAnchor(long after, string? anchor) => after == 0 ? anchor is null : Protocol.IsHash(anchor);
+    private static bool ValidAnchor(long after,string? anchor,string? prefix) => after==0 ? anchor is null&&prefix is null : Protocol.IsHash(anchor)&&Protocol.IsHash(prefix);
 
     private static void EnsureLoopback(IPEndPoint endpoint) {
         if (!IPAddress.IsLoopback(endpoint.Address)) throw new ArgumentException("Testtransport akzeptiert nur Loopback.");

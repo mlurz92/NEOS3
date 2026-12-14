@@ -4,7 +4,7 @@ on:
     branches: [work/peer-offline-journal]
   pull_request:
     branches: [main]
-    paths: ['PeerJournal/**', 'PeerJournalChecks/**', '.github/workflows/neos3-offline-journal.yml']
+    paths: ['PeerJournal/**', 'PeerJournalChecks/**', 'acceptance/**', '.github/workflows/neos3-offline-journal.yml']
 permissions:
   contents: read
 jobs:
@@ -23,3 +23,5 @@ jobs:
         with:
           dotnet-version: 10.0.100
       - run: dotnet run --project PeerJournalChecks -c Release
+      - run: python acceptance/check.py validate acceptance/matrix.json
+      - run: python acceptance/check_test.py

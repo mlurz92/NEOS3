@@ -1,0 +1,502 @@
+{
+  "schema": 1,
+  "scope": "NEOS3-Peer-1.0",
+  "peer_tests": [
+    {
+      "id": "P01",
+      "expected": "Start bei geschlossener Gegenstelle",
+      "status": "component_only",
+      "note": "Isolierte Lebenszyklusprüfung meldet Teilstand; keine Windows-Client-Bedienfreigabe nachgewiesen."
+    },
+    {
+      "id": "P02",
+      "expected": "Startvereinigen mehrerer Offline-Stände",
+      "status": "component_only",
+      "note": "Drei Loopback-Testinstanzen replizieren exklusive Änderungen; keine getrennten Klinikrechner geprüft."
+    },
+    {
+      "id": "P03",
+      "expected": "Exklusive Änderung eines geschlossenen Peers",
+      "status": "component_only",
+      "note": "Nach Schließen kein Nachlauf; nach Wiederöffnen Abgleich. Nur Komponententest."
+    },
+    {
+      "id": "P04",
+      "expected": "Fester Startstand bei parallelen Änderungen",
+      "status": "component_only",
+      "note": "Fester Senderhorizont mit Nachlauf; kein klinischer Freigabestatus."
+    },
+    {
+      "id": "P05",
+      "expected": "Initialsnapshot mit Unterbrechung und Signaturprüfung",
+      "status": "not_run"
+    },
+    {
+      "id": "P06",
+      "expected": "Unabhängige Feldänderungen",
+      "status": "not_run"
+    },
+    {
+      "id": "P07",
+      "expected": "Konkurrierende Änderung desselben Felds",
+      "status": "component_only",
+      "note": "Journal hält konkurrierende Köpfe; keine Feldintegrationen der Fachmodule."
+    },
+    {
+      "id": "P08",
+      "expected": "Gleichzeitige Konfliktauflösung",
+      "status": "component_only",
+      "note": "Journal hält konkurrierende Konfliktauflösungen; kein WPF-Workflow."
+    },
+    {
+      "id": "P09",
+      "expected": "Lange Netzpartition und Wiederverbindung",
+      "status": "not_run"
+    },
+    {
+      "id": "P10",
+      "expected": "Mehrfache, verspätete und vertauschte Ereignisse",
+      "status": "component_only",
+      "note": "Deduplikation und fehlende Vorgänger im Journal; kein vollständiger Instanztest."
+    },
+    {
+      "id": "P11",
+      "expected": "Verlorene Quittung und Wiederholung",
+      "status": "not_run"
+    },
+    {
+      "id": "P12",
+      "expected": "Simulierter Stromausfall während mehrerer Transaktionsschritte",
+      "status": "not_run"
+    },
+    {
+      "id": "P13",
+      "expected": "Gleichzeitiges Löschen und Bearbeiten",
+      "status": "component_only",
+      "note": "Löschen/Bearbeiten im Journal geprüft; fachliche Referenzen und Löschpolitik offen."
+    },
+    {
+      "id": "P14",
+      "expected": "Alte Sicherung nach Verdichtung",
+      "status": "not_run"
+    },
+    {
+      "id": "P15",
+      "expected": "Kopierte Instanz und Geräteidentität",
+      "status": "not_run"
+    },
+    {
+      "id": "P16",
+      "expected": "Registrierung, Gegenseitigkeit und Sperre",
+      "status": "component_only",
+      "note": "Loopback-Zertifikatsabweisung geprüft; Klinik-Widerruf und Registrierung fehlen."
+    },
+    {
+      "id": "P17",
+      "expected": "Zertifikat, Signatur, Replay und Sicherheits-Audit",
+      "status": "component_only",
+      "note": "Pinning, Signaturprüfung und Deduplikation isoliert geprüft; vollständiges Audit fehlt."
+    },
+    {
+      "id": "P18",
+      "expected": "Rechteentzug und Offline-Frist",
+      "status": "not_run"
+    },
+    {
+      "id": "P19",
+      "expected": "Konflikt zwischen Sicherheitsrichtlinien",
+      "status": "not_run"
+    },
+    {
+      "id": "P20",
+      "expected": "Schlüsselverlust, Widerruf und Aufnahme",
+      "status": "not_run"
+    },
+    {
+      "id": "P21",
+      "expected": "Trennung zwischen Test und Produktion",
+      "status": "not_run"
+    },
+    {
+      "id": "P22",
+      "expected": "Datenträger- und Schreibfehler",
+      "status": "not_run"
+    },
+    {
+      "id": "P23",
+      "expected": "Abweichende Zeit und Sommerzeit",
+      "status": "not_run"
+    },
+    {
+      "id": "P24",
+      "expected": "Doppelbelegung und Aufklärungsprüfung",
+      "status": "not_run"
+    },
+    {
+      "id": "P25",
+      "expected": "Dubletten und referenzielle Beziehungen",
+      "status": "not_run"
+    },
+    {
+      "id": "P26",
+      "expected": "Wiederholungseinträge und Vorlagenhistorie",
+      "status": "not_run"
+    },
+    {
+      "id": "P27",
+      "expected": "Editor, Paste-Transaktion und Undo",
+      "status": "not_run"
+    },
+    {
+      "id": "P28",
+      "expected": "Versions- und Schema-Kompatibilität",
+      "status": "not_run"
+    },
+    {
+      "id": "P29",
+      "expected": "Fehlgeschlagene Installation und Migration",
+      "status": "not_run"
+    },
+    {
+      "id": "P30",
+      "expected": "Vollständiger Verlust eines Clients",
+      "status": "not_run"
+    },
+    {
+      "id": "P31",
+      "expected": "Wiederherstellung des gesamten Netzes",
+      "status": "not_run"
+    },
+    {
+      "id": "P32",
+      "expected": "Ausgefallenes Sicherungsziel",
+      "status": "not_run"
+    },
+    {
+      "id": "P33",
+      "expected": "Sicherheit von Eingaben, Importen und Netzwerkpaketen",
+      "status": "not_run"
+    },
+    {
+      "id": "P34",
+      "expected": "Vollständige Rollenmatrix",
+      "status": "not_run"
+    },
+    {
+      "id": "P35",
+      "expected": "Konsistente Statistiken und Exporte",
+      "status": "not_run"
+    },
+    {
+      "id": "P36",
+      "expected": "Projektbezogene Pseudonymisierung",
+      "status": "not_run"
+    },
+    {
+      "id": "P37",
+      "expected": "Löschung und Aufbewahrung über alle Kopien",
+      "status": "not_run"
+    },
+    {
+      "id": "P38",
+      "expected": "Robuster wiederholter Datenimport",
+      "status": "not_run"
+    },
+    {
+      "id": "P39",
+      "expected": "Standardbenutzer auf Windows 10 und 11",
+      "status": "not_run"
+    },
+    {
+      "id": "P40",
+      "expected": "Referenzlast und 72-Stunden-Stabilität",
+      "status": "not_run"
+    },
+    {
+      "id": "P41",
+      "expected": "Layout, DPI und barrierearme Bedienung",
+      "status": "not_run"
+    },
+    {
+      "id": "P42",
+      "expected": "Vollständig beendeter Prozess und Port",
+      "status": "component_only",
+      "note": "Dispose beendet Loopback-Aufgaben und Port. Kein Betriebstest des Windows-Clients."
+    },
+    {
+      "id": "P43",
+      "expected": "Signiertes Release und Updateprüfung",
+      "status": "not_run"
+    },
+    {
+      "id": "P44",
+      "expected": "Klinischer Notbetrieb",
+      "status": "not_run"
+    },
+    {
+      "id": "P45",
+      "expected": "Schutz und Integrität aller lokalen Kopien",
+      "status": "not_run"
+    },
+    {
+      "id": "P46",
+      "expected": "Unterschiedliche Historie bei scheinbar gleicher Version",
+      "status": "component_only",
+      "note": "Präfixvergleich erkennt abweichenden Standort nach Wiederherstellung; kein vollständiger Snapshot-/Konvergenznachweis."
+    }
+  ],
+  "sections": [
+    {
+      "id": "S01",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 1",
+      "status": "not_run"
+    },
+    {
+      "id": "S02",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 2",
+      "status": "not_run"
+    },
+    {
+      "id": "S03",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 3",
+      "status": "not_run"
+    },
+    {
+      "id": "S04",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 4",
+      "status": "not_run"
+    },
+    {
+      "id": "S05",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 5",
+      "status": "not_run"
+    },
+    {
+      "id": "S06",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 6",
+      "status": "not_run"
+    },
+    {
+      "id": "S07",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 7",
+      "status": "not_run"
+    },
+    {
+      "id": "S08",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 8",
+      "status": "not_run"
+    },
+    {
+      "id": "S09",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 9",
+      "status": "not_run"
+    },
+    {
+      "id": "S10",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 10",
+      "status": "not_run"
+    },
+    {
+      "id": "S11",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 11",
+      "status": "not_run"
+    },
+    {
+      "id": "S12",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 12",
+      "status": "not_run"
+    },
+    {
+      "id": "S13",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 13",
+      "status": "not_run"
+    },
+    {
+      "id": "S14",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 14",
+      "status": "not_run"
+    },
+    {
+      "id": "S15",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 15",
+      "status": "not_run"
+    },
+    {
+      "id": "S16",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 16",
+      "status": "not_run"
+    },
+    {
+      "id": "S17",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 17",
+      "status": "not_run"
+    },
+    {
+      "id": "S18",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 18",
+      "status": "not_run"
+    },
+    {
+      "id": "S19",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 19",
+      "status": "not_run"
+    },
+    {
+      "id": "S20",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 20",
+      "status": "not_run"
+    },
+    {
+      "id": "S21",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 21",
+      "status": "not_run"
+    },
+    {
+      "id": "S22",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 22",
+      "status": "not_run"
+    },
+    {
+      "id": "S23",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 23",
+      "status": "not_run"
+    },
+    {
+      "id": "S24",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 24",
+      "status": "not_run"
+    },
+    {
+      "id": "S25",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 25",
+      "status": "not_run"
+    },
+    {
+      "id": "S26",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 26",
+      "status": "not_run"
+    },
+    {
+      "id": "S27",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 27",
+      "status": "not_run"
+    },
+    {
+      "id": "S28",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 28",
+      "status": "not_run"
+    },
+    {
+      "id": "S29",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 29",
+      "status": "not_run"
+    },
+    {
+      "id": "S30",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 30",
+      "status": "not_run"
+    },
+    {
+      "id": "S31",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 31",
+      "status": "not_run"
+    },
+    {
+      "id": "S32",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 32",
+      "status": "not_run"
+    },
+    {
+      "id": "S33",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 33",
+      "status": "not_run"
+    },
+    {
+      "id": "S34",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 34",
+      "status": "not_run"
+    },
+    {
+      "id": "S35",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 35",
+      "status": "not_run"
+    },
+    {
+      "id": "S36",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 36",
+      "status": "not_run"
+    },
+    {
+      "id": "S37",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 37",
+      "status": "not_run"
+    },
+    {
+      "id": "S38",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 38",
+      "status": "not_run"
+    },
+    {
+      "id": "S39",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 39",
+      "status": "not_run"
+    },
+    {
+      "id": "S40",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 40",
+      "status": "not_run"
+    },
+    {
+      "id": "S41",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 41",
+      "status": "not_run"
+    },
+    {
+      "id": "S42",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 42",
+      "status": "not_run"
+    },
+    {
+      "id": "S43",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 43",
+      "status": "not_run"
+    },
+    {
+      "id": "S44",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 44",
+      "status": "not_run"
+    },
+    {
+      "id": "S45",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 45",
+      "status": "not_run"
+    },
+    {
+      "id": "S46",
+      "expected": "Vollständige Rückverfolgbarkeit aller verpflichtenden Einzelanforderungen in Abschnitt 46",
+      "status": "not_run"
+    }
+  ],
+  "signoffs": [
+    {
+      "id": "clinical",
+      "expected": "Fachliche Abnahme",
+      "status": "not_run"
+    },
+    {
+      "id": "clinic_it",
+      "expected": "Schriftliche Freigabe der Klinik-IT",
+      "status": "not_run"
+    },
+    {
+      "id": "data_protection",
+      "expected": "Datenschutzfreigabe",
+      "status": "not_run"
+    },
+    {
+      "id": "signed_distribution",
+      "expected": "Signiertes und geprüftes Release-Paket",
+      "status": "not_run"
+    }
+  ]
+}
